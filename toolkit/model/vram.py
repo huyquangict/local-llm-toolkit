@@ -89,6 +89,9 @@ def estimate_vram(
 
     Where ``head_dim = embedding_length // head_count``.
 
+    When the quantization type is unknown (``bytes_per_weight`` is ``None``),
+    the on-disk file size is used as a proxy for ``weight_bytes``.
+
     Args:
         metadata: Parsed :class:`GGUFMetadata` from :func:`parse_gguf_metadata`.
         ctx_len: Target context length in tokens.
@@ -101,7 +104,58 @@ def estimate_vram(
 
     Raises:
         ValueError: If required metadata fields (parameter_count, layer_count,
-            head_count, embedding_length) are missing.
-        NotImplementedError: This function is not yet implemented.
+            head_count, head_count_kv, or embedding_length) are missing.
     """
-    raise NotImplementedError("estimate_vram() is not yet implemented.")
+    # Validate required fields
+    missing: list[str] = []
+    if metadata.parameter_count is None:
+        missing.append("parameter_count")
+    if metadata.layer_count is None:
+        missing.append("layer_count")
+    if metadata.head_count is None:
+        missing.append("head_count")
+    if metadata.head_count_kv is None:
+        missing.append("head_count_kv")
+    if metadata.embedding_length is None:
+        missing.append("embedding_length")
+    if missing:
+        raise ValueError(
+            f"Cannot estimate VRAM: missing required metadata fields: {', '.join(missing)}"
+        )
+
+    # Weight bytes: use estimate from quant type, fall back to file size
+    weight_bytes: int
+    weight_estimate = metadata.weight_size_bytes_estimate
+    if weight_estimate is not None:
+        weight_bytes = weight_estimate
+    elif metadata.file_size_bytes is not None:
+        weight_bytes = metadata.file_size_bytes
+    else:
+        # Last resort: derive from parameter_count assuming fp16
+        weight_bytes = int(metadata.parameter_count * 2.0)  # type: ignore[operator]
+
+    # KV cache bytes
+    # head_dim = embedding_length // head_count
+    # kv_cache = 2 (K+V) * layers * kv_heads * head_dim * ctx_len * bytes_per_element
+    head_dim = metadata.embedding_length // metadata.head_count  # type: ignore[operator]
+    kv_bytes_per_element = _KV_BYTES_PER_ELEMENT[kv_dtype]
+    kv_cache_bytes = int(
+        2
+        * metadata.layer_count  # type: ignore[operator]
+        * metadata.head_count_kv
+        * head_dim
+        * ctx_len
+        * kv_bytes_per_element
+    )
+
+    overhead_bytes = int(overhead_gib * 1024**3)
+    total_bytes = weight_bytes + kv_cache_bytes + overhead_bytes
+
+    return VRAMEstimate(
+        weight_bytes=weight_bytes,
+        kv_cache_bytes=kv_cache_bytes,
+        overhead_bytes=overhead_bytes,
+        total_bytes=total_bytes,
+        ctx_len=ctx_len,
+        kv_dtype=kv_dtype,
+    )
