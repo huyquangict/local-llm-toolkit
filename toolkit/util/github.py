@@ -1,0 +1,77 @@
+"""GitHub release querying utilities."""
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Optional
+
+import httpx
+
+
+@dataclass
+class ReleaseInfo:
+    """Information about a GitHub release.
+
+    Attributes:
+        owner: GitHub repository owner (user or organisation).
+        repo: GitHub repository name.
+        tag_name: Git tag for this release (e.g. ``"b4242"`` or ``"v0.5.10"``).
+        name: Human-readable release title.
+        published_at: UTC datetime when the release was published.
+        prerelease: True if this is a pre-release.
+        draft: True if this is a draft release.
+        html_url: URL to the release page on GitHub.
+        body: Release notes / changelog excerpt (may be empty).
+        assets: List of release asset names (binaries, tarballs, etc.).
+    """
+
+    owner: str
+    repo: str
+    tag_name: str
+    name: str
+    published_at: datetime
+    prerelease: bool = False
+    draft: bool = False
+    html_url: str = ""
+    body: str = ""
+    assets: list[str] = field(default_factory=list)
+
+    @property
+    def version(self) -> str:
+        """Return a normalised version string stripped of leading 'v' or 'b'.
+
+        Examples::
+
+            ReleaseInfo(tag_name="v0.5.10", ...).version  # "0.5.10"
+            ReleaseInfo(tag_name="b4242",   ...).version  # "4242"
+        """
+        return self.tag_name.lstrip("vbVB")
+
+
+async def get_latest_release(
+    owner: str,
+    repo: str,
+    include_prereleases: bool = False,
+    timeout: float = 10.0,
+) -> ReleaseInfo:
+    """Fetch the latest release for a GitHub repository.
+
+    Uses the GitHub REST API (unauthenticated, rate-limited to 60 req/h).
+    Set the ``GITHUB_TOKEN`` environment variable to increase limits.
+
+    Args:
+        owner: GitHub repository owner.
+        repo: GitHub repository name.
+        include_prereleases: If True, consider pre-release tags; otherwise
+            only return stable (non-prerelease, non-draft) releases.
+        timeout: HTTP request timeout in seconds.
+
+    Returns:
+        A :class:`ReleaseInfo` dataclass for the latest matching release.
+
+    Raises:
+        httpx.HTTPStatusError: If the GitHub API returns a non-2xx status.
+        httpx.TimeoutException: If the request exceeds ``timeout`` seconds.
+        ValueError: If no matching releases are found for the repository.
+        NotImplementedError: This function is not yet implemented.
+    """
+    raise NotImplementedError("get_latest_release() is not yet implemented.")
