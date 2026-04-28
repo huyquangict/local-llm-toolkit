@@ -1,12 +1,11 @@
 # local-llm-toolkit
 
-A CLI toolkit for managing a self-hosted LLM inference server running multiple engines across dual NVIDIA RTX 3090 GPUs.
+A CLI toolkit for managing local LLM inference servers running multiple engines across NVIDIA GPUs. Runs entirely on the local machine — no SSH required.
 
-## Target Host
+## Target Hardware
 
 | | |
 |---|---|
-| Host | `local-llm-01` (SSH alias) |
 | GPU | 2× NVIDIA RTX 3090 · 48 GiB VRAM total |
 | CPU | Intel Xeon E5-2680 v4 · 28 threads |
 | RAM | 62 GiB |
@@ -17,7 +16,7 @@ A CLI toolkit for managing a self-hosted LLM inference server running multiple e
 Requires [uv](https://docs.astral.sh/uv/).
 
 ```bash
-# Install globally on local-llm-01
+# Install globally
 uv tool install .
 
 # Or run without installing
@@ -27,15 +26,15 @@ uv run toolkit --help
 ## Commands
 
 ```
-toolkit download    Download a model from HuggingFace to local-llm-01
-toolkit versions    Check installed engine versions vs latest GitHub releases
-toolkit info        Inspect model metadata and estimate VRAM requirements
-toolkit status      Live GPU and engine status dashboard
-toolkit bench       Benchmark a model across inference engines
-toolkit config      Manage the llama-swap configuration
-toolkit models      Manage model files on local-llm-01
-toolkit plan        Plan VRAM budget across available GPUs
-toolkit quantize    Quantize a model using llama.cpp or turboquant
+toolkit download    Download a model from HuggingFace Hub
+toolkit versions     Check installed engine versions vs latest GitHub releases
+toolkit info         Inspect model metadata and estimate VRAM requirements
+toolkit status       Live GPU and engine status dashboard
+toolkit bench        Benchmark a model across inference engines
+toolkit config       Manage the llama-swap configuration
+toolkit models       Manage local model files
+toolkit plan         Plan VRAM budget across available GPUs
+toolkit quantize     Quantize a model using llama.cpp or turboquant
 ```
 
 ---
@@ -44,7 +43,7 @@ toolkit quantize    Quantize a model using llama.cpp or turboquant
 
 ### `toolkit download`
 
-Downloads a model from HuggingFace and stores it on `local-llm-01:/home/huydq/models/`.
+Downloads a model from HuggingFace and stores it locally.
 
 ```bash
 # Download a specific GGUF file
@@ -119,7 +118,7 @@ Engine auto-selection by model format:
 
 ### `toolkit config`
 
-Manages `/opt/llama-swap/config.yaml` on `local-llm-01` via SSH.
+Manages the local llama-swap configuration at `/opt/llama-swap/config.yaml`.
 
 ```bash
 toolkit config list                          # show all models in config
@@ -174,7 +173,7 @@ toolkit plan --concurrent 2 --json
 
 ### `toolkit quantize`
 
-Runs `llama-quantize` on `local-llm-01`, streaming output in real time.
+Runs `llama-quantize` locally, streaming output in real time.
 
 ```bash
 toolkit quantize /home/huydq/models/Qwen3.6-27B-BF16-F16.gguf --type Q4_K_M
