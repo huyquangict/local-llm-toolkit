@@ -10,8 +10,8 @@ import httpx
 from toolkit.engines.base import Engine, EngineStatus, HealthInfo
 from toolkit.model.detector import ModelFormat, detect_format
 
-_STABLE_PYTHON = "/home/huydq/vllm/.venv/bin/python"
-_NIGHTLY_PYTHON = "/home/huydq/vllm-dflash/bin/python"
+_STABLE_PYTHON = "python"
+_NIGHTLY_PYTHON = "python"
 _LOG_FILE = "/tmp/toolkit-vllm-bench.log"
 _HEALTH_POLL_INTERVAL = 2.0
 _HEALTH_POLL_TIMEOUT = 120.0
@@ -31,7 +31,6 @@ class VLLMVariant(str, Enum):
     NIGHTLY = "nightly"
 
 
-# Default ports for each variant
 _VARIANT_PORTS: dict[VLLMVariant, int] = {
     VLLMVariant.STABLE: 8000,
     VLLMVariant.NIGHTLY: 8001,
@@ -48,23 +47,18 @@ class VLLMEngine(Engine):
     Attributes:
         variant: Whether this instance targets the stable or nightly vLLM install.
         default_port: Default HTTP port derived from variant.
-        _pid: PID of the running server process on the remote host, if started.
+        _pid: PID of the running server process, if started.
         _port: Active port the server is listening on.
         _version: Cached version string.
     """
 
-    def __init__(
-        self,
-        variant: VLLMVariant = VLLMVariant.STABLE,
-        host: str = "local-llm-01",
-    ) -> None:
+    def __init__(self, variant: VLLMVariant = VLLMVariant.STABLE) -> None:
         """Initialize the vLLM engine for a specific variant.
 
         Args:
             variant: VLLMVariant.STABLE (0.17.1) or VLLMVariant.NIGHTLY (0.19.1rc1).
-            host: SSH alias or hostname for the remote inference server.
         """
-        super().__init__(host=host)
+        super().__init__()
         self.variant = variant
         self.default_port = _VARIANT_PORTS[variant]
         self._version: Optional[str] = (
@@ -84,9 +78,9 @@ class VLLMEngine(Engine):
         return self._version
 
     def start(self, model_path: str, **kwargs: object) -> bool:
-        """Start the vLLM OpenAI-compatible server on the remote host.
+        """Start the vLLM OpenAI-compatible server locally.
 
-        Launches the server via SSH using nohup. Detects model format to
+        Launches the server locally using nohup. Detects model format to
         automatically add AWQ quantization flag when needed. Captures the
         PID from stdout, then polls the /health endpoint until ready or
         timeout is reached.
@@ -107,15 +101,13 @@ class VLLMEngine(Engine):
         gpu_mem_util = float(kwargs.get("gpu_mem_util", 0.90))
         self._port = port
 
-        # Select python binary based on variant
         python_bin = _STABLE_PYTHON if self.variant == VLLMVariant.STABLE else _NIGHTLY_PYTHON
 
-        # Detect model format to determine quantization flag
         _quant_kwarg = kwargs.get("quantization")
         quantization: Optional[str] = str(_quant_kwarg) if _quant_kwarg else None
         if quantization is None:
             try:
-                fmt = detect_format(model_path, remote=self.host)
+                fmt = detect_format(model_path)
                 if fmt == ModelFormat.AWQ_COMPRESSED_TENSORS:
                     quantization = "awq"
             except RuntimeError:
@@ -123,7 +115,7 @@ class VLLMEngine(Engine):
 
         quant_flag = f"--quantization {quantization}" if quantization else ""
 
-        cmd = (
+        cmd_str = (
             f"nohup {python_bin} -m vllm.entrypoints.openai.api_server "
             f"--model {model_path} --host 0.0.0.0 --port {port} "
             f"--tensor-parallel-size 2 "
@@ -135,7 +127,8 @@ class VLLMEngine(Engine):
 
         try:
             result = subprocess.run(
-                ["ssh", self.host, cmd],
+                cmd_str,
+                shell=True,
                 capture_output=True,
                 text=True,
                 timeout=30,
@@ -148,14 +141,10 @@ class VLLMEngine(Engine):
             return False
         self._pid = int(pid_str)
 
-        # Poll health endpoint until ready or timeout
         deadline = time.monotonic() + _HEALTH_POLL_TIMEOUT
         while time.monotonic() < deadline:
             try:
-                resp = httpx.get(
-                    f"http://{self.host}:{self._port}/health",
-                    timeout=3,
-                )
+                resp = httpx.get(f"http://localhost:{self._port}/health", timeout=3)
                 if resp.status_code == 200:
                     return True
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.TimeoutException):
@@ -165,9 +154,9 @@ class VLLMEngine(Engine):
         return False
 
     def stop(self) -> bool:
-        """Stop the running vLLM server process on the remote host.
+        """Stop the running vLLM server process.
 
-        Sends SIGTERM then SIGKILL to the stored PID via SSH.
+        Sends SIGTERM then SIGKILL to the stored PID.
 
         Returns:
             True if a PID was known and the kill was attempted, False otherwise.
@@ -175,19 +164,9 @@ class VLLMEngine(Engine):
         if self._pid is None:
             return False
 
-        cmd = (
-            f"kill {self._pid} 2>/dev/null; "
-            f"sleep 1; "
-            f"kill -9 {self._pid} 2>/dev/null; "
-            f"true"
-        )
+        cmd = f"kill {self._pid} 2>/dev/null; sleep 1; kill -9 {self._pid} 2>/dev/null; true"
         try:
-            subprocess.run(
-                ["ssh", self.host, cmd],
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
+            subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=15)
         except (subprocess.TimeoutExpired, OSError):
             pass
 
@@ -202,30 +181,17 @@ class VLLMEngine(Engine):
             STOPPED if connection refused, or ERROR otherwise.
         """
         try:
-            resp = httpx.get(
-                f"http://{self.host}:{self._port}/health",
-                timeout=3,
-            )
+            resp = httpx.get(f"http://localhost:{self._port}/health", timeout=3)
             if resp.status_code == 200:
-                return HealthInfo(
-                    status=EngineStatus.RUNNING,
-                    pid=self._pid,
-                    port=self._port,
-                )
+                return HealthInfo(status=EngineStatus.RUNNING, pid=self._pid, port=self._port)
             return HealthInfo(
-                status=EngineStatus.ERROR,
-                pid=self._pid,
-                port=self._port,
+                status=EngineStatus.ERROR, pid=self._pid, port=self._port,
                 error_message=f"HTTP {resp.status_code}",
             )
         except (httpx.ConnectError, httpx.ConnectTimeout):
             return HealthInfo(status=EngineStatus.STOPPED, port=self._port)
         except Exception as exc:
-            return HealthInfo(
-                status=EngineStatus.ERROR,
-                port=self._port,
-                error_message=str(exc),
-            )
+            return HealthInfo(status=EngineStatus.ERROR, port=self._port, error_message=str(exc))
 
     def is_compatible(self, model_path: str) -> bool:
         """Check whether the model format is compatible with vLLM.
@@ -240,7 +206,7 @@ class VLLMEngine(Engine):
             True if the model is a safetensors-based format, False for GGUF.
         """
         try:
-            fmt = detect_format(model_path, remote=self.host)
+            fmt = detect_format(model_path)
         except RuntimeError:
             return False
         return fmt in _COMPATIBLE_FORMATS

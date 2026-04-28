@@ -1,7 +1,6 @@
 """Model format detection utilities."""
 
 import json
-import subprocess
 from enum import Enum
 from pathlib import Path
 from typing import Optional
@@ -126,48 +125,7 @@ print('unknown')
 """
 
 
-def _detect_format_remote(path: Path, remote: str) -> ModelFormat:
-    """Run detection logic on a remote host via SSH.
-
-    Args:
-        path: Path on the remote host.
-        remote: SSH host alias or user@host string.
-
-    Returns:
-        The detected :class:`ModelFormat` enum value.
-
-    Raises:
-        RuntimeError: If the SSH command fails.
-    """
-    escaped_script = _REMOTE_DETECT_SCRIPT.replace("'", "'\\''")
-    ssh_cmd = [
-        "ssh",
-        remote,
-        f"python3 -c '{escaped_script}' '{path}'",
-    ]
-    try:
-        result = subprocess.run(
-            ssh_cmd,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"SSH command timed out for remote={remote!r}") from exc
-
-    if result.returncode != 0:
-        raise RuntimeError(
-            f"Remote format detection failed (exit {result.returncode}):\n{result.stderr.strip()}"
-        )
-
-    raw = result.stdout.strip().lower()
-    try:
-        return ModelFormat(raw)
-    except ValueError:
-        return ModelFormat.UNKNOWN
-
-
-def detect_format(path: str | Path, remote: Optional[str] = None) -> ModelFormat:
+def detect_format(path: str | Path) -> ModelFormat:
     """Detect the model format from a file or directory path.
 
     Detection logic (in priority order):
@@ -183,13 +141,8 @@ def detect_format(path: str | Path, remote: Optional[str] = None) -> ModelFormat
 
     Args:
         path: Filesystem path to the model file or directory.
-        remote: Optional SSH host alias or ``user@host`` string.  When provided,
-            detection is performed on the remote host via ``ssh``.
 
     Returns:
         The detected :class:`ModelFormat` enum value.
     """
-    resolved = Path(path)
-    if remote is not None:
-        return _detect_format_remote(resolved, remote)
-    return _detect_format_local(resolved)
+    return _detect_format_local(Path(path))

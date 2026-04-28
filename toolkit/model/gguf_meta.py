@@ -1,7 +1,5 @@
 """GGUF metadata parsing utilities."""
 
-import json
-import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -305,213 +303,7 @@ def _parse_gguf_local(path: Path) -> GGUFMetadata:
     )
 
 
-# Inline Python script executed on the remote host via SSH.
-# Prints a JSON object with all metadata fields.
-_REMOTE_PARSE_SCRIPT = r"""
-import json, sys, pathlib
-from collections import Counter
-
-path = sys.argv[1]
-
-try:
-    from gguf import GGUFReader
-except ImportError:
-    print(json.dumps({"error": "gguf not installed on remote"}))
-    sys.exit(1)
-
-FTYPE_MAP = {
-    0:"F32",1:"F16",2:"Q4_0",3:"Q4_1",6:"Q5_0",7:"Q5_1",
-    8:"Q8_0",9:"Q8_1",10:"Q2_K",11:"Q3_K_S",12:"Q3_K_M",
-    13:"Q3_K_L",14:"Q4_K_S",15:"Q4_K_M",16:"Q5_K_S",17:"Q5_K_M",
-    18:"Q6_K",19:"Q8_K",20:"IQ2_XXS",21:"IQ2_XS",22:"IQ3_XXS",
-    23:"IQ1_S",24:"IQ4_NL",25:"IQ3_S",26:"IQ2_S",27:"IQ4_XS",
-    28:"IQ1_M",29:"BF16",30:"Q4_0_4_4",31:"Q4_0_4_8",32:"Q4_0_8_8",
-    33:"TQ1_0",34:"TQ2_0",36:"IQ4_KS",
-}
-
-try:
-    reader = GGUFReader(path)
-except Exception as e:
-    print(json.dumps({"error": str(e)}))
-    sys.exit(1)
-
-kv = {}
-for f in reader.fields.values():
-    try:
-        if len(f.data) == 1:
-            raw = f.parts[f.data[0]][0]
-            kv[f.name] = raw.item() if hasattr(raw, "item") else raw
-        else:
-            vals = [f.parts[i][0] for i in f.data]
-            kv[f.name] = [x.item() if hasattr(x, "item") else x for x in vals]
-    except Exception:
-        pass
-
-arch = kv.get("general.architecture")
-if isinstance(arch, bytes):
-    arch = arch.decode()
-elif isinstance(arch, list):
-    arch = bytes(arch).decode()
-
-def sv(key):
-    v = kv.get(key)
-    if v is None: return None
-    if isinstance(v, bytes): return v.decode("utf-8","replace")
-    if isinstance(v, list):
-        try: return bytes(v).decode("utf-8","replace")
-        except Exception: return str(v)
-    return v
-
-def iv(key):
-    v = kv.get(key)
-    return int(v) if v is not None else None
-
-def fv(key):
-    v = kv.get(key)
-    return float(v) if v is not None else None
-
-ap = arch or ""
-
-ftv = kv.get("general.file_type")
-quant = FTYPE_MAP.get(int(ftv)) if ftv is not None else None
-if quant is None:
-    counts = Counter()
-    for t in reader.tensors:
-        tt = getattr(t, "tensor_type", None)
-        if tt is not None:
-            val = int(tt.value) if hasattr(tt, "value") else int(tt)
-            counts[val] += 1
-    for fv2, _ in counts.most_common():
-        if fv2 not in (0, 1):
-            quant = FTYPE_MAP.get(fv2)
-            break
-    if quant is None and counts:
-        quant = FTYPE_MAP.get(counts.most_common(1)[0][0])
-
-file_size = pathlib.Path(path).stat().st_size
-
-known = {
-    "general.architecture","general.name","general.quantization_version",
-    "general.alignment","general.parameter_count","general.file_type",
-    f"{ap}.context_length",f"{ap}.embedding_length",f"{ap}.feed_forward_length",
-    f"{ap}.attention.head_count",f"{ap}.attention.head_count_kv",
-    f"{ap}.block_count",f"{ap}.rope.freq_base",f"{ap}.vocab_size",
-    "tokenizer.ggml.eos_token_id","tokenizer.ggml.bos_token_id",
-}
-
-extra = {}
-for k, v in kv.items():
-    if k not in known:
-        try:
-            json.dumps(v)
-            extra[k] = v
-        except Exception:
-            extra[k] = str(v)
-
-out = {
-    "file_path": path,
-    "architecture": arch,
-    "model_name": sv("general.name"),
-    "quantization_version": iv("general.quantization_version"),
-    "alignment": iv("general.alignment"),
-    "file_size_bytes": file_size,
-    "parameter_count": iv("general.parameter_count"),
-    "context_length": iv(f"{ap}.context_length"),
-    "embedding_length": iv(f"{ap}.embedding_length"),
-    "feed_forward_length": iv(f"{ap}.feed_forward_length"),
-    "head_count": iv(f"{ap}.attention.head_count"),
-    "head_count_kv": iv(f"{ap}.attention.head_count_kv"),
-    "layer_count": iv(f"{ap}.block_count"),
-    "rope_freq_base": fv(f"{ap}.rope.freq_base"),
-    "vocab_size": iv(f"{ap}.vocab_size"),
-    "bos_token_id": iv("tokenizer.ggml.bos_token_id"),
-    "eos_token_id": iv("tokenizer.ggml.eos_token_id"),
-    "quantization_type": quant,
-    "extra": extra,
-}
-print(json.dumps(out))
-"""
-
-
-def _parse_gguf_remote(path: Path, remote: str) -> GGUFMetadata:
-    """Parse GGUF metadata from a file on a remote host via SSH.
-
-    Args:
-        path: Path on the remote host.
-        remote: SSH host alias or ``user@host`` string.
-
-    Returns:
-        Populated :class:`GGUFMetadata`.
-
-    Raises:
-        RuntimeError: If the SSH command fails or returns an error payload.
-    """
-    escaped_script = _REMOTE_PARSE_SCRIPT.replace("'", "'\\''")
-    ssh_cmd = [
-        "ssh",
-        remote,
-        f"python3 -c '{escaped_script}' '{path}'",
-    ]
-    try:
-        result = subprocess.run(
-            ssh_cmd,
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"SSH GGUF parse timed out for remote={remote!r}") from exc
-
-    if result.returncode != 0:
-        raise RuntimeError(
-            f"Remote GGUF parse failed (exit {result.returncode}):\n{result.stderr.strip()}"
-        )
-
-    stdout = result.stdout.strip()
-    if not stdout:
-        raise RuntimeError("Remote GGUF parse returned empty output.")
-
-    try:
-        data: dict[str, object] = json.loads(stdout)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"Remote GGUF parse returned non-JSON output:\n{stdout[:500]}") from exc
-
-    if "error" in data:
-        raise RuntimeError(f"Remote GGUF parse error: {data['error']}")
-
-    def _opt_int(val: object) -> Optional[int]:
-        return int(val) if val is not None else None  # type: ignore[arg-type]
-
-    def _opt_float(val: object) -> Optional[float]:
-        return float(val) if val is not None else None  # type: ignore[arg-type]
-
-    def _opt_str(val: object) -> Optional[str]:
-        return str(val) if val is not None else None
-
-    return GGUFMetadata(
-        file_path=_opt_str(data.get("file_path")) or str(path),
-        architecture=_opt_str(data.get("architecture")),
-        model_name=_opt_str(data.get("model_name")),
-        quantization_version=_opt_int(data.get("quantization_version")),
-        alignment=_opt_int(data.get("alignment")),
-        file_size_bytes=_opt_int(data.get("file_size_bytes")),
-        parameter_count=_opt_int(data.get("parameter_count")),
-        context_length=_opt_int(data.get("context_length")),
-        embedding_length=_opt_int(data.get("embedding_length")),
-        feed_forward_length=_opt_int(data.get("feed_forward_length")),
-        head_count=_opt_int(data.get("head_count")),
-        head_count_kv=_opt_int(data.get("head_count_kv")),
-        layer_count=_opt_int(data.get("layer_count")),
-        rope_freq_base=_opt_float(data.get("rope_freq_base")),
-        vocab_size=_opt_int(data.get("vocab_size")),
-        bos_token_id=_opt_int(data.get("bos_token_id")),
-        eos_token_id=_opt_int(data.get("eos_token_id")),
-        quantization_type=_opt_str(data.get("quantization_type")),
-        extra=dict(data.get("extra") or {}),  # type: ignore[arg-type]
-    )
-
-
-def parse_gguf_metadata(path: str | Path, remote: Optional[str] = None) -> GGUFMetadata:
+def parse_gguf_metadata(path: str | Path) -> GGUFMetadata:
     """Parse metadata from a GGUF model file.
 
     Reads the GGUF binary header and key-value metadata section using the
@@ -519,19 +311,13 @@ def parse_gguf_metadata(path: str | Path, remote: Optional[str] = None) -> GGUFM
     :class:`GGUFMetadata` dataclass.
 
     Args:
-        path: Filesystem path to the ``.gguf`` file (local or remote).
-        remote: Optional SSH host alias or ``user@host`` string.  When provided,
-            the file is read on the remote host via ``ssh``.
+        path: Filesystem path to the ``.gguf`` file.
 
     Returns:
         A populated :class:`GGUFMetadata` dataclass.
 
     Raises:
-        FileNotFoundError: If the file does not exist at ``path`` (local only).
-        ValueError: If the file is not a valid GGUF binary (local only).
-        RuntimeError: If the remote SSH command fails.
+        FileNotFoundError: If the file does not exist.
+        ValueError: If the file is not a valid GGUF binary.
     """
-    resolved = Path(path)
-    if remote is not None:
-        return _parse_gguf_remote(resolved, remote)
-    return _parse_gguf_local(resolved)
+    return _parse_gguf_local(Path(path))

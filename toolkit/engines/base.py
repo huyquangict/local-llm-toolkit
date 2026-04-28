@@ -39,16 +39,7 @@ class Engine(ABC):
     Attributes:
         name: Human-readable engine identifier.
         version: Installed version string (populated at init if detectable).
-        host: SSH hostname where the engine runs (default: 'local-llm-01').
     """
-
-    def __init__(self, host: str = "local-llm-01") -> None:
-        """Initialize the engine with the remote host.
-
-        Args:
-            host: SSH alias or hostname for the remote inference server.
-        """
-        self.host = host
 
     @property
     @abstractmethod
@@ -67,7 +58,7 @@ class Engine(ABC):
         """Start the inference engine with the given model.
 
         Args:
-            model_path: Path to the model file or directory on the remote host.
+            model_path: Path to the model file or directory.
             **kwargs: Engine-specific startup parameters (port, ctx_len, etc.).
 
         Returns:
@@ -107,4 +98,4 @@ class Engine(ABC):
 
     def __repr__(self) -> str:
         """Return a developer-friendly string representation."""
-        return f"{self.__class__.__name__}(name={self.name!r}, host={self.host!r})"
+        return f"{self.__class__.__name__}(name={self.name!r})"

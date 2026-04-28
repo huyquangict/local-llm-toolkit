@@ -9,7 +9,7 @@ import httpx
 from toolkit.engines.base import Engine, EngineStatus, HealthInfo
 from toolkit.model.detector import ModelFormat, detect_format
 
-_BINARY = "/home/huydq/llama.cpp/build/bin/llama-server"
+_BINARY = "llama-server"
 _LOG_FILE = "/tmp/toolkit-llamacpp-bench.log"
 _HEALTH_POLL_INTERVAL = 2.0
 _HEALTH_POLL_TIMEOUT = 120.0
@@ -19,24 +19,20 @@ class LlamaCppEngine(Engine):
     """llama.cpp inference engine (llama-server).
 
     Serves GGUF-format models via the llama.cpp HTTP server.
-    Runs on the remote host local-llm-01 via SSH subprocess management.
+    Runs locally on the machine.
 
     Attributes:
         default_port: Default HTTP port for llama-server (8080).
-        _pid: PID of the running server process on the remote host, if started.
+        _pid: PID of the running server process, if started.
         _port: Active port the server is listening on.
         _version: Cached version string from llama-server --version.
     """
 
     default_port: int = 8080
 
-    def __init__(self, host: str = "local-llm-01") -> None:
-        """Initialize the llama.cpp engine.
-
-        Args:
-            host: SSH alias or hostname for the remote inference server.
-        """
-        super().__init__(host=host)
+    def __init__(self) -> None:
+        """Initialize the llama.cpp engine."""
+        super().__init__()
         self._version: Optional[str] = None
         self._pid: Optional[int] = None
         self._port: int = self.default_port
@@ -52,13 +48,13 @@ class LlamaCppEngine(Engine):
         return self._version
 
     def start(self, model_path: str, **kwargs: object) -> bool:
-        """Start llama-server on the remote host with the given GGUF model.
+        """Start llama-server with the given GGUF model.
 
-        Launches the server via SSH using nohup, captures the PID from stdout,
+        Launches the server locally using nohup, captures the PID,
         then polls the /health endpoint until ready or timeout is reached.
 
         Args:
-            model_path: Absolute path to a GGUF model file on the remote host.
+            model_path: Absolute path to a GGUF model file.
             **kwargs: Supported overrides:
                 - port (int): HTTP port (default: 8080).
                 - ctx_len (int): Context window size (default: 4096).
@@ -70,7 +66,7 @@ class LlamaCppEngine(Engine):
         ctx_len = int(kwargs.get("ctx_len", 4096))
         self._port = port
 
-        cmd = (
+        cmd_str = (
             f"nohup {_BINARY} "
             f"--host 0.0.0.0 --port {port} "
             f"--model {model_path} "
@@ -84,7 +80,8 @@ class LlamaCppEngine(Engine):
 
         try:
             result = subprocess.run(
-                ["ssh", self.host, cmd],
+                cmd_str,
+                shell=True,
                 capture_output=True,
                 text=True,
                 timeout=30,
@@ -97,14 +94,10 @@ class LlamaCppEngine(Engine):
             return False
         self._pid = int(pid_str)
 
-        # Poll health endpoint until ready or timeout
         deadline = time.monotonic() + _HEALTH_POLL_TIMEOUT
         while time.monotonic() < deadline:
             try:
-                resp = httpx.get(
-                    f"http://{self.host}:{self._port}/health",
-                    timeout=3,
-                )
+                resp = httpx.get(f"http://localhost:{self._port}/health", timeout=3)
                 if resp.status_code == 200:
                     return True
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.TimeoutException):
@@ -114,9 +107,9 @@ class LlamaCppEngine(Engine):
         return False
 
     def stop(self) -> bool:
-        """Stop the running llama-server process on the remote host.
+        """Stop the running llama-server process.
 
-        Sends SIGTERM then SIGKILL to the stored PID via SSH.
+        Sends SIGTERM then SIGKILL to the stored PID.
 
         Returns:
             True if a PID was known and the kill was attempted, False otherwise.
@@ -124,19 +117,9 @@ class LlamaCppEngine(Engine):
         if self._pid is None:
             return False
 
-        cmd = (
-            f"kill {self._pid} 2>/dev/null; "
-            f"sleep 1; "
-            f"kill -9 {self._pid} 2>/dev/null; "
-            f"true"
-        )
+        cmd = f"kill {self._pid} 2>/dev/null; sleep 1; kill -9 {self._pid} 2>/dev/null; true"
         try:
-            subprocess.run(
-                ["ssh", self.host, cmd],
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
+            subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=15)
         except (subprocess.TimeoutExpired, OSError):
             pass
 
@@ -151,30 +134,17 @@ class LlamaCppEngine(Engine):
             STOPPED if connection refused, or ERROR otherwise.
         """
         try:
-            resp = httpx.get(
-                f"http://{self.host}:{self._port}/health",
-                timeout=3,
-            )
+            resp = httpx.get(f"http://localhost:{self._port}/health", timeout=3)
             if resp.status_code == 200:
-                return HealthInfo(
-                    status=EngineStatus.RUNNING,
-                    pid=self._pid,
-                    port=self._port,
-                )
+                return HealthInfo(status=EngineStatus.RUNNING, pid=self._pid, port=self._port)
             return HealthInfo(
-                status=EngineStatus.ERROR,
-                pid=self._pid,
-                port=self._port,
+                status=EngineStatus.ERROR, pid=self._pid, port=self._port,
                 error_message=f"HTTP {resp.status_code}",
             )
         except (httpx.ConnectError, httpx.ConnectTimeout):
             return HealthInfo(status=EngineStatus.STOPPED, port=self._port)
         except Exception as exc:
-            return HealthInfo(
-                status=EngineStatus.ERROR,
-                port=self._port,
-                error_message=str(exc),
-            )
+            return HealthInfo(status=EngineStatus.ERROR, port=self._port, error_message=str(exc))
 
     def is_compatible(self, model_path: str) -> bool:
         """Check whether the model is a GGUF file compatible with llama.cpp.
@@ -185,5 +155,5 @@ class LlamaCppEngine(Engine):
         Returns:
             True if the model format is GGUF, False otherwise.
         """
-        fmt = detect_format(model_path, remote=self.host)
+        fmt = detect_format(model_path)
         return fmt == ModelFormat.GGUF

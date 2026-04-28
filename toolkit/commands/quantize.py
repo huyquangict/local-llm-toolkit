@@ -16,18 +16,11 @@ from toolkit.model.detector import ModelFormat, detect_format
 
 console = Console()
 
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
-
-SSH_HOST = "local-llm-01"
-
 BINARIES: dict[str, str] = {
-    "llamacpp": "/home/huydq/llama.cpp/build/bin/llama-quantize",
-    "turboquant": "/home/huydq/llama-cpp-turboquant/build/bin/llama-quantize",
+    "llamacpp": "llama-quantize",
+    "turboquant": "turboquant-quantize",
 }
 
-# (bits-per-weight, quality description)
 QUANT_INFO: dict[str, tuple[float, str]] = {
     "Q8_0":   (8.0,  "Near-lossless"),
     "Q6_K":   (6.6,  "Very high"),
@@ -43,37 +36,25 @@ QUANT_INFO: dict[str, tuple[float, str]] = {
     "IQ2_M":  (2.9,  "Low (imatrix)"),
 }
 
-# BPW of common source formats used for size estimation
 _SOURCE_BPW: dict[str, float] = {
     "F32": 32.0,
     "F16": 16.0,
     "BF16": 16.0,
-    "Q8_0": 8.5,   # slight overhead vs exactly 8
+    "Q8_0": 8.5,
     "Q6_K": 6.6,
     "Q5_K_M": 5.7,
     "Q4_K_M": 4.8,
 }
 
-# Quantization types that are already quantized (not raw F16/BF16)
-_QUANTIZED_TYPES = frozenset(QUANT_INFO.keys()) - {"Q8_0"}  # Q8_0 is near-lossless; still warn
+_QUANTIZED_TYPES = frozenset(QUANT_INFO.keys()) - {"Q8_0"}
 
 
-def _run_ssh(cmd: str, timeout: float = 15.0) -> subprocess.CompletedProcess[str]:
-    """Execute a command on the remote host and return the result.
-
-    Args:
-        cmd: Shell command to run on the remote.
-        timeout: Maximum seconds to wait.
-
-    Returns:
-        Completed process with stdout/stderr captured as text.
-
-    Raises:
-        typer.Exit: On SSH binary not found or connection timeout.
-    """
+def _run_local(cmd: str, timeout: float = 15.0) -> subprocess.CompletedProcess[str]:
+    """Execute a command locally and return the result."""
     try:
         return subprocess.run(
-            ["ssh", SSH_HOST, cmd],
+            cmd,
+            shell=True,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -81,18 +62,8 @@ def _run_ssh(cmd: str, timeout: float = 15.0) -> subprocess.CompletedProcess[str
     except subprocess.TimeoutExpired:
         console.print(
             Panel(
-                f"[red]SSH connection to [bold]{SSH_HOST}[/bold] timed out after {timeout:.0f}s.[/red]\n"
-                "[dim]Verify: ssh local-llm-01[/dim]",
-                title="[bold red]Connection Timeout[/bold red]",
-                border_style="red",
-            )
-        )
-        raise typer.Exit(code=1)
-    except FileNotFoundError:
-        console.print(
-            Panel(
-                "[red]'ssh' binary not found in PATH.[/red]",
-                title="[bold red]SSH Not Found[/bold red]",
+                f"[red]Command timed out after {timeout:.0f}s.[/red]",
+                title="[bold red]Timeout[/bold red]",
                 border_style="red",
             )
         )
@@ -100,14 +71,7 @@ def _run_ssh(cmd: str, timeout: float = 15.0) -> subprocess.CompletedProcess[str
 
 
 def _fmt_size_bytes(size_bytes: int) -> str:
-    """Format bytes as a human-readable GiB/MiB string.
-
-    Args:
-        size_bytes: File size in bytes.
-
-    Returns:
-        String like ``27.3 GB`` or ``512 MB``.
-    """
+    """Format bytes as a human-readable GiB/MiB string."""
     gib = size_bytes / (1024 ** 3)
     if gib >= 1.0:
         return f"~{gib:.0f} GB"
@@ -116,21 +80,12 @@ def _fmt_size_bytes(size_bytes: int) -> str:
 
 
 def _get_source_bpw(path: str) -> float:
-    """Infer the bits-per-weight of the source GGUF from its filename.
-
-    Falls back to 16.0 (F16) when the type cannot be determined from the name.
-
-    Args:
-        path: Remote path to the GGUF file.
-
-    Returns:
-        Estimated bits-per-weight as a float.
-    """
+    """Infer bits-per-weight of the source GGUF from its filename."""
     name_upper = Path(path).stem.upper()
     for quant_type, bpw in _SOURCE_BPW.items():
         if quant_type in name_upper:
             return bpw
-    return 16.0  # assume F16
+    return 16.0
 
 
 def _build_quant_table(
@@ -138,16 +93,7 @@ def _build_quant_table(
     source_size_bytes: int,
     selected_type: str,
 ) -> Table:
-    """Build the Rich table showing quantization options with size estimates.
-
-    Args:
-        source_path: Remote path to the source model (used for BPW inference).
-        source_size_bytes: Size of the source file in bytes.
-        selected_type: The quant type the user chose (marked with ◄).
-
-    Returns:
-        A :class:`rich.table.Table` with all quant options.
-    """
+    """Build the Rich table showing quantization options with size estimates."""
     source_bpw = _get_source_bpw(source_path)
 
     table = Table(
@@ -177,12 +123,7 @@ def _build_quant_table(
             type_text.stylize("bold yellow")
         est_with_marker = f"{est_str}{marker}"
 
-        table.add_row(
-            type_text,
-            f"{bpw:.1f}",
-            est_with_marker,
-            quality,
-        )
+        table.add_row(type_text, f"{bpw:.1f}", est_with_marker, quality)
 
     return table
 
@@ -236,15 +177,7 @@ def quantize(
         typer.Option("--dry-run", help="Show command that would run without executing."),
     ] = False,
 ) -> None:
-    """Quantize a model using llama.cpp quantize or llama-cpp-turboquant.
-
-    Supports all llama.cpp quantization types (Q4_K_M, Q5_K_M, Q8_0, IQ variants)
-    as well as turboquant INT4/INT8 quantization. Operations run on the remote
-    host local-llm-01 via SSH.
-    """
-    # ------------------------------------------------------------------
-    # Step 1: Validate engine
-    # ------------------------------------------------------------------
+    """Quantize a model using llama.cpp quantize or llama-cpp-turboquant."""
     if engine not in BINARIES:
         console.print(
             f"[red]Invalid --engine '{engine}'. Must be one of: {', '.join(sorted(BINARIES))}[/red]"
@@ -253,9 +186,6 @@ def quantize(
 
     binary_path = BINARIES[engine]
 
-    # ------------------------------------------------------------------
-    # Step 2: Validate quant type
-    # ------------------------------------------------------------------
     qt_upper = quant_type.upper()
     known_types = set(QUANT_INFO.keys())
     if qt_upper not in known_types:
@@ -265,9 +195,6 @@ def quantize(
         )
         raise typer.Exit(code=1)
 
-    # ------------------------------------------------------------------
-    # Step 3: Warn about imatrix quant without --imatrix
-    # ------------------------------------------------------------------
     if qt_upper.startswith("IQ") and importance_matrix is None:
         console.print(
             f"[yellow]Warning: imatrix quantization type '{qt_upper}' works best with an "
@@ -277,54 +204,44 @@ def quantize(
             console.print("[dim]Aborted.[/dim]")
             raise typer.Exit(code=0)
 
-    # ------------------------------------------------------------------
-    # Step 4: Validate source path exists on remote
-    # ------------------------------------------------------------------
-    console.print(f"[dim]Checking source model on {SSH_HOST}...[/dim]")
-    exist_result = _run_ssh(f"test -e '{model_path}' && echo exists", timeout=10.0)
+    console.print(f"[dim]Checking source model...[/dim]")
+    exist_result = _run_local(f"test -e '{model_path}' && echo exists", timeout=10.0)
     if "exists" not in exist_result.stdout:
         console.print(
             Panel(
-                f"[red]Source model not found on {SSH_HOST}:[/red]\n  {model_path}",
+                f"[red]Source model not found:[/red]\n  {model_path}",
                 title="[bold red]Source Not Found[/bold red]",
                 border_style="red",
             )
         )
         raise typer.Exit(code=1)
 
-    # ------------------------------------------------------------------
-    # Step 5: Detect source format
-    # ------------------------------------------------------------------
-    console.print(f"[dim]Detecting source format...[/dim]")
+    console.print("[dim]Detecting source format...[/dim]")
     try:
-        source_fmt = detect_format(model_path, remote=SSH_HOST)
+        source_fmt = detect_format(model_path)
     except Exception as exc:
         console.print(f"[yellow]Warning: format detection failed ({exc}). Proceeding.[/yellow]")
         source_fmt = ModelFormat.UNKNOWN
 
-    # Safetensors directories are not supported — llama-quantize needs GGUF input
     if source_fmt in (ModelFormat.AWQ_COMPRESSED_TENSORS, ModelFormat.FP8, ModelFormat.BF16_SAFETENSORS):
         console.print(
             Panel(
                 f"[red]Source model is in [bold]{source_fmt.value.upper()}[/bold] format.[/red]\n\n"
                 "[yellow]llama-quantize only accepts GGUF input.[/yellow]\n\n"
                 "[dim]Hint: Convert safetensors to GGUF F16 first using:[/dim]\n"
-                "  [bold]python3 llama.cpp/convert_hf_to_gguf.py {model_dir} --outtype f16[/bold]\n"
-                "[dim]then re-run toolkit quantize on the resulting .gguf file.[/dim]",
+                "  [bold]python3 llama.cpp/convert_hf_to_gguf.py {model_dir} --outtype f16[/bold]",
                 title="[bold red]Unsupported Source Format[/bold red]",
                 border_style="red",
             )
         )
         raise typer.Exit(code=1)
 
-    # Warn if source is already quantized GGUF (not raw F16/BF16)
     if source_fmt == ModelFormat.GGUF:
         source_stem = Path(model_path).stem.upper()
-        # Heuristic: if stem contains a quant type other than F16/F32/BF16, it's pre-quantized
         already_quantized = any(
             qt in source_stem
             for qt in QUANT_INFO.keys()
-            if qt not in ("Q8_0",)  # Q8_0 is near-lossless — still allow but warn
+            if qt not in ("Q8_0",)
         )
         if already_quantized:
             console.print(
@@ -336,92 +253,59 @@ def quantize(
                 console.print("[dim]Aborted.[/dim]")
                 raise typer.Exit(code=0)
 
-    # ------------------------------------------------------------------
-    # Step 6: Get source file size for estimates
-    # ------------------------------------------------------------------
-    size_result = _run_ssh(f"du -sb '{model_path}' 2>/dev/null | cut -f1", timeout=15.0)
+    size_result = _run_local(f"du -sb '{model_path}' 2>/dev/null | cut -f1", timeout=15.0)
     try:
         source_size_bytes = int(size_result.stdout.strip())
     except (ValueError, AttributeError):
         source_size_bytes = 0
 
-    # ------------------------------------------------------------------
-    # Step 7: Build output path
-    # ------------------------------------------------------------------
     if output:
         output_path = output
     else:
         source_p = Path(model_path)
-        # Strip any existing quant suffix and append new one
         stem = source_p.stem
-        # Remove known quant suffixes from stem
         for qt in QUANT_INFO.keys():
             if stem.upper().endswith(f"-{qt}") or stem.upper().endswith(f"_{qt}"):
                 stem = stem[: -(len(qt) + 1)]
                 break
         output_path = str(source_p.parent / f"{stem}-{qt_upper}.gguf")
 
-    # ------------------------------------------------------------------
-    # Step 8: Show quant options table (always, even in dry-run)
-    # ------------------------------------------------------------------
     console.print()
     table = _build_quant_table(model_path, source_size_bytes, qt_upper)
     console.print(table)
     console.print()
 
-    # ------------------------------------------------------------------
-    # Step 9: Build the remote command
-    # ------------------------------------------------------------------
     parts = [binary_path]
     if importance_matrix:
         parts += ["--imatrix", importance_matrix]
-    parts += [f"--nthread", str(nthreads)]
+    parts += ["--nthread", str(nthreads)]
     parts += [model_path, output_path, qt_upper]
 
-    remote_cmd = " ".join(parts)
+    cmd_str = " ".join(parts)
 
-    # ------------------------------------------------------------------
-    # Step 10: Dry run
-    # ------------------------------------------------------------------
     if dry_run:
         console.print(
             Panel(
-                f"[bold]SSH host:[/bold]      {SSH_HOST}\n"
                 f"[bold]Engine:[/bold]        {engine}\n"
                 f"[bold]Binary:[/bold]        {binary_path}\n"
                 f"[bold]Source:[/bold]        {model_path}\n"
                 f"[bold]Output:[/bold]        {output_path}\n"
                 f"[bold]Quant type:[/bold]    {qt_upper}\n"
                 f"[bold]Threads:[/bold]       {nthreads}\n\n"
-                f"[bold]Remote command:[/bold]\n\n"
-                f"  {remote_cmd}",
+                f"[bold]Command:[/bold]\n\n"
+                f"  {cmd_str}",
                 title="[bold blue]Dry Run — toolkit quantize[/bold blue]",
                 border_style="blue",
             )
         )
         return
 
-    # ------------------------------------------------------------------
-    # Step 11: Execute with real-time streaming
-    # ------------------------------------------------------------------
-    ssh_argv = ["ssh", "-tt", SSH_HOST, remote_cmd]
-
     output_lines: list[str] = []
     start_time = time.monotonic()
-    status_label = "connecting"
+    status_label = "quantizing"
     exit_code = -1
 
     def _make_panel(lines: list[str], label: str, elapsed: float) -> Panel:
-        """Compose the live display panel during quantization.
-
-        Args:
-            lines: Accumulated output lines from llama-quantize.
-            label: Current status label string.
-            elapsed: Seconds elapsed since start.
-
-        Returns:
-            A :class:`rich.panel.Panel` with the live progress view.
-        """
         elapsed_str = f"{elapsed:.0f}s"
         header = (
             f"[bold]Source:[/bold]  {model_path}\n"
@@ -440,7 +324,8 @@ def quantize(
 
     try:
         proc = subprocess.Popen(
-            ssh_argv,
+            cmd_str,
+            shell=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -449,7 +334,7 @@ def quantize(
     except FileNotFoundError:
         console.print(
             Panel(
-                "[red]'ssh' binary not found in PATH.[/red]",
+                f"[red]Binary '{binary_path}' not found in PATH.[/red]",
                 title="[bold red]Error[/bold red]",
                 border_style="red",
             )
@@ -482,12 +367,8 @@ def quantize(
 
         live.update(_make_panel(output_lines, status_label, elapsed))
 
-    # ------------------------------------------------------------------
-    # Step 12: Result reporting
-    # ------------------------------------------------------------------
     if exit_code == 0:
-        # Get output file size
-        out_size_result = _run_ssh(f"du -sb '{output_path}' 2>/dev/null | cut -f1", timeout=10.0)
+        out_size_result = _run_local(f"du -sb '{output_path}' 2>/dev/null | cut -f1", timeout=10.0)
         try:
             out_size_bytes = int(out_size_result.stdout.strip())
             out_size_str = _fmt_size_bytes(out_size_bytes)

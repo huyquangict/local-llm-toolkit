@@ -25,7 +25,6 @@ from toolkit.model.detector import ModelFormat, detect_format
 
 console = Console()
 
-_SSH_HOST = "local-llm-01"
 _MODELS_DIR = "/home/huydq/models"
 
 
@@ -129,34 +128,33 @@ def _resolve_model_path(model: str) -> str:
     if "/" in model:
         return model
 
-    console.print(f"[dim]Searching for model '{model}' on {_SSH_HOST}...[/dim]")
+    console.print(f"[dim]Searching for model '{model}'...[/dim]")
 
-    # Search for .gguf files matching the name
     find_cmd = (
         f"find {_MODELS_DIR} -maxdepth 2 \\( -name '*.gguf' -o -maxdepth 1 -type d \\) "
         f"2>/dev/null"
     )
     try:
         result = subprocess.run(
-            ["ssh", _SSH_HOST, find_cmd],
+            find_cmd,
+            shell=True,
             capture_output=True,
             text=True,
             timeout=20,
         )
     except (subprocess.TimeoutExpired, OSError) as exc:
-        console.print(f"[red]SSH failed while resolving model: {exc}[/red]")
+        console.print(f"[red]Failed to resolve model: {exc}[/red]")
         raise typer.Exit(code=1)
 
     candidates = [line.strip() for line in result.stdout.splitlines() if line.strip()]
     model_lower = model.lower()
 
-    # Match against model name (basename, case-insensitive)
     matches = [p for p in candidates if model_lower in os.path.basename(p).lower()]
 
     if not matches:
         console.print(
             Panel(
-                f"[red]No model found matching '[bold]{model}[/bold]' on {_SSH_HOST}.[/red]\n\n"
+                f"[red]No model found matching '[bold]{model}[/bold]'.[/red]\n\n"
                 f"[dim]Searched:[/dim] {_MODELS_DIR}\n"
                 "[dim]Provide the full path (e.g. /home/huydq/models/Qwen3-27B-Q8.gguf)[/dim]",
                 title="[bold red]Model Not Found[/bold red]",
@@ -390,7 +388,7 @@ def _bench_engine(
             for _ in range(warmup):
                 try:
                     _run_single(
-                        host=_SSH_HOST,
+                        host="localhost",
                         port=port,
                         model_name=model_name,
                         prompt=prompt,
@@ -407,7 +405,7 @@ def _bench_engine(
             for run_idx in range(runs):
                 try:
                     metrics = _run_single(
-                        host=_SSH_HOST,
+                        host="localhost",
                         port=port,
                         model_name=model_name,
                         prompt=prompt,
@@ -770,9 +768,9 @@ def bench(
     console.print(f"[dim]Model path: {model_path}[/dim]")
 
     # Step 2: Detect format
-    console.print(f"[dim]Detecting model format on {_SSH_HOST}...[/dim]")
+    console.print(f"[dim]Detecting model format...[/dim]")
     try:
-        fmt = detect_format(model_path, remote=_SSH_HOST)
+        fmt = detect_format(model_path)
     except RuntimeError as exc:
         console.print(f"[red]Format detection failed: {exc}[/red]")
         raise typer.Exit(code=1)

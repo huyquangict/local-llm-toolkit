@@ -61,47 +61,38 @@ ENGINES: list[EngineInfo] = [
     EngineInfo(
         name="llama-swap",
         github=("mostlygeek", "llama-swap"),
-        install_cmd="ssh local-llm-01 '/usr/local/bin/llama-swap --version 2>&1'",
+        install_cmd="/usr/local/bin/llama-swap --version 2>&1",
         semver=True,
     ),
     EngineInfo(
         name="llama.cpp",
         github=("ggerganov", "llama.cpp"),
-        install_cmd="ssh local-llm-01 'git -C ~/llama.cpp rev-parse --short HEAD'",
+        install_cmd="git -C ~/llama.cpp rev-parse --short HEAD",
         semver=False,
     ),
     EngineInfo(
         name="llama-cpp-turboquant",
         github=("Mozilla-Ocho", "llama-cpp-turboquant"),
-        install_cmd="ssh local-llm-01 'git -C ~/llama-cpp-turboquant rev-parse --short HEAD'",
+        install_cmd="git -C ~/llama-cpp-turboquant rev-parse --short HEAD",
         semver=False,
     ),
     EngineInfo(
         name="vllm (stable)",
         github=("vllm-project", "vllm"),
-        install_cmd=(
-            "ssh local-llm-01 "
-            "'~/vllm/.venv/bin/python -c \"import vllm; print(vllm.__version__)\"'"
-        ),
+        install_cmd="~/vllm/.venv/bin/python -c \"import vllm; print(vllm.__version__)\"",
         semver=True,
     ),
     EngineInfo(
         name="vllm (nightly)",
         github=("vllm-project", "vllm"),
-        install_cmd=(
-            "ssh local-llm-01 "
-            "'~/vllm-dflash/bin/python -c \"import vllm; print(vllm.__version__)\"'"
-        ),
+        install_cmd="~/vllm-dflash/bin/python -c \"import vllm; print(vllm.__version__)\"",
         semver=True,
         include_prereleases=True,
     ),
     EngineInfo(
         name="sglang",
         github=("sgl-project", "sglang"),
-        install_cmd=(
-            "ssh local-llm-01 "
-            "'~/.venv/bin/python -c \"import sglang; print(sglang.__version__)\"'"
-        ),
+        install_cmd="~/.venv/bin/python -c \"import sglang; print(sglang.__version__)\"",
         semver=True,
     ),
 ]

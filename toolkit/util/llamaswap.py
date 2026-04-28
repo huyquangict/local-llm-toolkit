@@ -1,7 +1,7 @@
 """llama-swap configuration management and API client."""
 
 import re
-import subprocess
+from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import urlparse
 
@@ -111,33 +111,29 @@ class LlamaSwapRootConfig(BaseModel):
 
 
 class LlamaSwapConfig:
-    """Read/write manager for the llama-swap YAML configuration via SSH.
+    """Read/write manager for the llama-swap YAML configuration.
 
     Handles loading, modifying, validating, and saving the llama-swap config
-    file on a remote host over SSH, as well as calling the llama-swap HTTP API
-    for hot-reloads and active-model queries.
+    file locally, as well as calling the llama-swap HTTP API for hot-reloads
+    and active-model queries.
 
     Attributes:
-        remote: SSH alias or ``user@host`` string for the remote machine.
-        config_path: Absolute path to the YAML configuration file on the remote.
+        config_path: Absolute path to the YAML configuration file.
         api_base_url: Base URL for the llama-swap HTTP API.
         _config: In-memory parsed config; None until :meth:`load` is called.
     """
 
     def __init__(
         self,
-        remote: str = "local-llm-01",
         config_path: str = "/opt/llama-swap/config.yaml",
-        api_base_url: str = "http://100.114.246.68:8888",
+        api_base_url: str = "http://localhost:8888",
     ) -> None:
-        """Initialise the remote config manager.
+        """Initialise the config manager.
 
         Args:
-            remote: SSH host alias or ``user@host`` string.
-            config_path: Absolute path to the YAML config on the remote host.
+            config_path: Absolute path to the YAML config file.
             api_base_url: Base URL for the llama-swap management API.
         """
-        self.remote = remote
         self.config_path = config_path
         self.api_base_url = api_base_url.rstrip("/")
         self._config: Optional[LlamaSwapRootConfig] = None
@@ -164,31 +160,21 @@ class LlamaSwapConfig:
     # ------------------------------------------------------------------
 
     def load(self) -> LlamaSwapRootConfig:
-        """Load and parse the YAML configuration from the remote host via SSH.
-
-        Runs ``ssh <remote> cat <config_path>`` and parses the output through
-        ``yaml.safe_load`` before validating with Pydantic.
+        """Load and parse the YAML configuration from the local filesystem.
 
         Returns:
             The parsed :class:`LlamaSwapRootConfig`.
 
         Raises:
-            FileNotFoundError: If the SSH command fails or the file is absent.
+            FileNotFoundError: If the file is absent.
             yaml.YAMLError: If the file is not valid YAML.
             pydantic.ValidationError: If the YAML structure fails schema validation.
         """
-        result = subprocess.run(
-            ["ssh", self.remote, f"cat {self.config_path}"],
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode != 0 or not result.stdout.strip():
-            detail = result.stderr.strip() or "no output returned"
-            raise FileNotFoundError(
-                f"Could not read {self.config_path} from {self.remote}: {detail}"
-            )
+        path = Path(self.config_path)
+        if not path.exists():
+            raise FileNotFoundError(f"Config file not found: {self.config_path}")
 
-        data: Any = yaml.safe_load(result.stdout)
+        data: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise FileNotFoundError(
                 f"Expected YAML mapping at {self.config_path}, got {type(data).__name__}"
@@ -198,22 +184,19 @@ class LlamaSwapConfig:
         return self._config
 
     def save(self, config: Optional[LlamaSwapRootConfig] = None) -> None:
-        """Serialise and write the configuration back to the remote host.
-
-        Uses ``ssh <remote> sudo tee <config_path>`` (falls back without sudo
-        if sudo is unavailable).
+        """Serialise and write the configuration to the local filesystem.
 
         Args:
-            config: Config to save.  Defaults to the in-memory ``_config``.
+            config: Config to save. Defaults to the in-memory ``_config``.
 
         Raises:
             ValueError: If no config has been loaded and none is provided.
-            PermissionError: If both sudo and non-sudo writes fail.
+            PermissionError: If the write fails.
         """
         cfg = config or self._config
         if cfg is None:
             raise ValueError(
-                "No config to save.  Either pass one explicitly or call load() first."
+                "No config to save. Either pass one explicitly or call load() first."
             )
 
         yaml_str = yaml.dump(
@@ -223,30 +206,13 @@ class LlamaSwapConfig:
             allow_unicode=True,
         )
 
-        # Attempt with sudo first
-        result = subprocess.run(
-            ["ssh", self.remote, f"sudo tee {self.config_path}"],
-            input=yaml_str,
-            text=True,
-            capture_output=True,
-        )
-        if result.returncode == 0:
-            return
-
-        # Retry without sudo
-        result = subprocess.run(
-            ["ssh", self.remote, f"tee {self.config_path}"],
-            input=yaml_str,
-            text=True,
-            capture_output=True,
-        )
-        if result.returncode == 0:
-            return
-
-        raise PermissionError(
-            f"Failed to write {self.config_path} on {self.remote}: "
-            f"{result.stderr.strip() or 'unknown error'}"
-        )
+        path = Path(self.config_path)
+        try:
+            path.write_text(yaml_str, encoding="utf-8")
+        except PermissionError as exc:
+            raise PermissionError(
+                f"Failed to write {self.config_path}: {exc}"
+            ) from exc
 
     # ------------------------------------------------------------------
     # Model management
@@ -343,12 +309,12 @@ class LlamaSwapConfig:
                     )
 
         if strict:
-            errors.extend(self._validate_remote_paths())
+            errors.extend(self._validate_local_paths())
 
         return errors
 
-    def _validate_remote_paths(self) -> list[str]:
-        """SSH-check that model file paths referenced in cmd fields exist.
+    def _validate_local_paths(self) -> list[str]:
+        """Check that model file paths referenced in cmd fields exist locally.
 
         Returns:
             List of error strings for each missing path.
@@ -359,20 +325,13 @@ class LlamaSwapConfig:
             return errors
 
         for model_name, model in cfg.models.items():
-            # Extract --model <path> from cmd
             match = re.search(r"--model\s+(\S+)", model.cmd)
             if not match:
                 continue
             model_file = match.group(1)
-            result = subprocess.run(
-                ["ssh", self.remote, f"test -e {model_file} && echo exists"],
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
-            if result.returncode != 0 or "exists" not in result.stdout:
+            if not Path(model_file).exists():
                 errors.append(
-                    f"Model '{model_name}': file '{model_file}' not found on {self.remote}."
+                    f"Model '{model_name}': file '{model_file}' not found locally."
                 )
 
         return errors

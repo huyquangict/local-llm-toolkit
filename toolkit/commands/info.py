@@ -299,7 +299,7 @@ def info(
     model_path: Annotated[
         str,
         typer.Argument(
-            help="Path to model file or directory (local path or remote path on local-llm-01)."
+            help="Path to model file or directory (local path)."
         ),
     ],
     ctx_len: Annotated[
@@ -317,13 +317,6 @@ def info(
         bool,
         typer.Option("--json", help="Output results as JSON."),
     ] = False,
-    remote: Annotated[
-        Optional[str],
-        typer.Option(
-            "--remote",
-            help="SSH host to resolve model path on (default: local-llm-01).",
-        ),
-    ] = None,
 ) -> None:
     """Inspect model metadata and estimate VRAM requirements.
 
@@ -331,9 +324,6 @@ def info(
     or safetensors headers for HF models. Estimates VRAM usage for the given context
     length and KV cache dtype, broken down by weights vs KV cache.
     """
-    resolved_remote = remote or "local-llm-01"
-
-    # Validate kv_dtype
     valid_dtypes = {"fp16", "fp8", "int8", "int4"}
     if kv_dtype not in valid_dtypes:
         console.print(
@@ -344,20 +334,18 @@ def info(
 
     typed_kv_dtype: KVDtype = kv_dtype  # type: ignore[assignment]
 
-    # Step 1: Detect format
     with console.status(f"[dim]Detecting format for {model_path}...[/dim]"):
         try:
-            fmt = detect_format(model_path, remote=resolved_remote)
+            fmt = detect_format(model_path)
         except Exception as exc:
             console.print(f"[red]Format detection failed:[/red] {exc}")
             raise typer.Exit(code=1) from exc
 
-    # Step 2: Parse GGUF metadata (GGUF only)
     meta: Optional[GGUFMetadata] = None
     if fmt == ModelFormat.GGUF:
-        with console.status(f"[dim]Parsing GGUF metadata from {resolved_remote}...[/dim]"):
+        with console.status(f"[dim]Parsing GGUF metadata...[/dim]"):
             try:
-                meta = parse_gguf_metadata(model_path, remote=resolved_remote)
+                meta = parse_gguf_metadata(model_path)
             except Exception as exc:
                 console.print(f"[red]GGUF parse failed:[/red] {exc}")
                 raise typer.Exit(code=1) from exc

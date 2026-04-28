@@ -24,16 +24,12 @@ console = Console()
 # Configuration constants
 # ---------------------------------------------------------------------------
 
-_HOST_ALIAS = "local-llm-01"
-_HOST_IP = "100.114.246.68"
-_SSH_USER = "huydq"
-
 _ENGINES: list[dict[str, Any]] = [
-    {"name": "llama-swap", "url": f"http://{_HOST_IP}:8888/health", "port": 8888},
-    {"name": "llama-server", "url": f"http://{_HOST_IP}:8080/health", "port": 8080},
-    {"name": "vLLM stable", "url": f"http://{_HOST_IP}:8000/health", "port": 8000},
-    {"name": "vLLM nightly", "url": f"http://{_HOST_IP}:8001/health", "port": 8001},
-    {"name": "SGLang", "url": f"http://{_HOST_IP}:30000/health", "port": 30000},
+    {"name": "llama-swap", "url": "http://localhost:8888/health", "port": 8888},
+    {"name": "llama-server", "url": "http://localhost:8080/health", "port": 8080},
+    {"name": "vLLM stable", "url": "http://localhost:8000/health", "port": 8000},
+    {"name": "vLLM nightly", "url": "http://localhost:8001/health", "port": 8001},
+    {"name": "SGLang", "url": "http://localhost:30000/health", "port": 30000},
 ]
 
 
@@ -142,7 +138,7 @@ async def _fetch_active_model(client: httpx.AsyncClient) -> ActiveModel:
     Returns:
         :class:`ActiveModel` (empty strings/zeros if no model is loaded).
     """
-    base = f"http://{_HOST_IP}:8888"
+    base = "http://localhost:8888"
     # Primary: /api/ps
     try:
         resp = await client.get(f"{base}/api/ps")
@@ -177,21 +173,19 @@ async def _fetch_active_model(client: httpx.AsyncClient) -> ActiveModel:
 
 
 async def _fetch_system_stats() -> SystemStats:
-    """Collect RAM and disk statistics from the remote host via SSH.
+    """Collect RAM and disk statistics locally.
 
     Returns:
         :class:`SystemStats` populated from ``free -m`` and ``df -BG`` output.
         Returns zero-filled stats on any failure.
     """
-    ssh_cmd = (
-        "ssh "
-        f"{_SSH_USER}@{_HOST_ALIAS} "
-        "\"free -m | awk '/Mem:/{print $2,$3}'; "
-        "df -BG / | tail -1 | awk '{print $2,$4}'\""
+    cmd = (
+        "free -m | awk '/Mem:/{print $2,$3}'; "
+        "df -BG / | tail -1 | awk '{print $2,$4}'"
     )
     try:
         result = subprocess.run(
-            ssh_cmd,
+            cmd,
             shell=True,
             capture_output=True,
             text=True,
@@ -207,7 +201,6 @@ async def _fetch_system_stats() -> SystemStats:
         if len(lines) >= 2:
             disk_parts = lines[1].split()
             if len(disk_parts) >= 2:
-                # Values include trailing 'G'; strip it
                 stats.disk_total_gib = int(disk_parts[0].rstrip("G"))
                 stats.disk_free_gib = int(disk_parts[1].rstrip("G"))
         return stats
@@ -231,9 +224,7 @@ async def _collect_snapshot() -> StatusSnapshot:
         ) = await asyncio.gather(
             *engine_checks,
             _fetch_active_model(client),
-            asyncio.to_thread(
-                get_gpu_stats, host=_HOST_ALIAS, ssh_user=_SSH_USER, timeout=10.0
-            ),
+            asyncio.to_thread(get_gpu_stats, timeout=10.0),
             _fetch_system_stats(),
             return_exceptions=True,
         )
@@ -431,7 +422,7 @@ def _build_system_table(system: SystemStats, timestamp: datetime) -> Table:
     else:
         table.add_row("  Disk:  [dim]N/A[/dim]")
 
-    table.add_row(f"  Host:  {_HOST_ALIAS} ({_HOST_IP})")
+    table.add_row(f"  Host:  localhost")
 
     return table
 
@@ -489,7 +480,7 @@ def _build_dashboard(snapshot: StatusSnapshot) -> Panel:
     )
     layout["header"].update(
         Text(
-            f"  local-llm-toolkit  •  {_HOST_ALIAS}  •  {ts}",
+            f"  local-llm-toolkit  •  localhost  •  {ts}",
             style="bold white",
             justify="left",
         )
@@ -616,7 +607,6 @@ def status(
 
     Displays a Rich table with per-engine health status (llama-swap on :8888,
     vLLM stable/nightly, SGLang, llama.cpp), alongside per-GPU VRAM usage,
-    temperature, power draw, and utilization queried via nvidia-smi from
-    the remote host local-llm-01.
+    temperature, power draw, and utilization queried via nvidia-smi locally.
     """
     asyncio.run(_run_status(watch=watch, interval=interval, json_output=json_output))

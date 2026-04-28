@@ -22,10 +22,9 @@ console = Console()
 # Constants
 # ---------------------------------------------------------------------------
 
-_REMOTE = "local-llm-01"
 _DEFAULT_CONFIG_PATH = "/opt/llama-swap/config.yaml"
-_DEFAULT_API_URL = "http://100.114.246.68:8888"
-_DEFAULT_PROXY = "http://100.114.246.68:8080"
+_DEFAULT_API_URL = "http://localhost:8888"
+_DEFAULT_PROXY = "http://localhost:8080"
 _DEFAULT_ENV = ["CUDA_VISIBLE_DEVICES=0,1"]
 
 MACRO_MAP: dict[str, str] = {
@@ -93,19 +92,19 @@ def _build_cmd(
     return "\n".join(lines) + "\n"
 
 
-def _find_mmproj(model_path: str, remote: str) -> Optional[str]:
-    """Check if a mmproj-*.gguf file exists alongside the model on the remote host.
+def _find_mmproj(model_path: str) -> Optional[str]:
+    """Check if a mmproj-*.gguf file exists alongside the model locally.
 
     Args:
-        model_path: Absolute path to the model file on the remote.
-        remote: SSH host alias.
+        model_path: Absolute path to the model file.
 
     Returns:
         Absolute path to the mmproj file, or None if not found.
     """
     model_dir = str(Path(model_path).parent)
     result = subprocess.run(
-        ["ssh", remote, f"ls {model_dir}/mmproj-*.gguf 2>/dev/null | head -1"],
+        f"ls {model_dir}/mmproj-*.gguf 2>/dev/null | head -1",
+        shell=True,
         capture_output=True,
         text=True,
         timeout=10,
@@ -150,7 +149,6 @@ def config_list(
 ) -> None:
     """List all models defined in the llama-swap config."""
     cfg = LlamaSwapConfig(
-        remote=_REMOTE,
         config_path=_DEFAULT_CONFIG_PATH,
         api_base_url=_DEFAULT_API_URL,
     )
@@ -214,7 +212,7 @@ def config_add(
     ],
     model_path: Annotated[
         str,
-        typer.Option("--path", "-p", help="Path to model file on local-llm-01."),
+        typer.Option("--path", "-p", help="Path to model file."),
     ],
     engine: Annotated[
         str,
@@ -239,7 +237,6 @@ def config_add(
 ) -> None:
     """Add a model entry to the llama-swap config."""
     cfg = LlamaSwapConfig(
-        remote=_REMOTE,
         config_path=_DEFAULT_CONFIG_PATH,
         api_base_url=_DEFAULT_API_URL,
     )
@@ -250,9 +247,9 @@ def config_add(
         raise typer.Exit(code=1)
 
     # Detect model format via SSH
-    console.print(f"[dim]Detecting model format at {model_path} on {_REMOTE}...[/dim]")
+    console.print(f"[dim]Detecting model format at {model_path}...[/dim]")
     try:
-        fmt = detect_format(model_path, remote=_REMOTE)
+        fmt = detect_format(model_path)
     except RuntimeError as exc:
         console.print(f"[yellow]Warning:[/yellow] Could not detect model format: {exc}")
         fmt = ModelFormat.UNKNOWN
@@ -265,7 +262,7 @@ def config_add(
     # Look for an mmproj file alongside the model
     mmproj_path: Optional[str] = None
     if fmt == ModelFormat.GGUF:
-        mmproj_path = _find_mmproj(model_path, _REMOTE)
+        mmproj_path = _find_mmproj(model_path)
         if mmproj_path:
             console.print(f"[dim]Found mmproj:[/dim] {mmproj_path}")
 
@@ -332,7 +329,6 @@ def config_remove(
 ) -> None:
     """Remove a model entry from the llama-swap config."""
     cfg = LlamaSwapConfig(
-        remote=_REMOTE,
         config_path=_DEFAULT_CONFIG_PATH,
         api_base_url=_DEFAULT_API_URL,
     )
@@ -439,7 +435,6 @@ def config_reload(
 ) -> None:
     """Send a reload signal to the running llama-swap process."""
     cfg = LlamaSwapConfig(
-        remote=_REMOTE,
         config_path=_DEFAULT_CONFIG_PATH,
         api_base_url=_DEFAULT_API_URL,
     )

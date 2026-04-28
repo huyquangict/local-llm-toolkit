@@ -25,7 +25,6 @@ console = Console()
 # Constants
 # ---------------------------------------------------------------------------
 
-_REMOTE = "local-llm-01"
 _MODELS_DIR = "/home/huydq/models"
 _NVME_SPEED_GBS: float = 2.0  # ~2 GB/s NVMe sequential read
 
@@ -106,7 +105,7 @@ class ModelPlan:
 
 
 def _resolve_model_paths_from_arg(models_arg: str) -> list[str]:
-    """Resolve a comma-separated list of model names/paths to full remote paths.
+    """Resolve a comma-separated list of model names/paths to full paths.
 
     Each token is treated as an absolute path if it starts with ``/``.
     Otherwise a ``find`` command is issued to locate it under the models dir.
@@ -115,7 +114,7 @@ def _resolve_model_paths_from_arg(models_arg: str) -> list[str]:
         models_arg: Comma-separated model names or absolute paths.
 
     Returns:
-        List of resolved absolute paths on the remote host.
+        List of resolved absolute paths.
     """
     paths: list[str] = []
     for token in models_arg.split(","):
@@ -125,31 +124,27 @@ def _resolve_model_paths_from_arg(models_arg: str) -> list[str]:
         if token.startswith("/"):
             paths.append(token)
         else:
-            cmd = [
-                "ssh",
-                _REMOTE,
-                f"find {_MODELS_DIR} -maxdepth 2 -name '*{token}*' | head -1",
-            ]
+            cmd = f"find {_MODELS_DIR} -maxdepth 2 -name '*{token}*' | head -1"
             try:
-                result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+                result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=15)
                 found = result.stdout.strip()
                 if found:
                     paths.append(found)
                 else:
                     console.print(f"[yellow]Warning: no match found for '{token}' under {_MODELS_DIR}[/yellow]")
             except (subprocess.TimeoutExpired, OSError) as exc:
-                console.print(f"[red]SSH find failed for '{token}': {exc}[/red]")
+                console.print(f"[red]Find failed for '{token}': {exc}[/red]")
     return paths
 
 
 def _resolve_model_paths_from_llama_swap() -> list[str]:
-    """Fetch model paths from the llama-swap config on the remote host.
+    """Fetch model paths from the local llama-swap config.
 
     Tries to extract ``--model`` argument values from each model's command.
     Falls back to ``find`` for all ``.gguf`` files on failure.
 
     Returns:
-        List of absolute paths on the remote host.
+        List of absolute paths.
     """
     yaml_script = (
         "python3 -c \""
@@ -157,9 +152,8 @@ def _resolve_model_paths_from_llama_swap() -> list[str]:
         "[print(m['cmd'].split('--model')[1].split()[0].strip()) "
         "for m in c.get('models',{}).values() if '--model' in m.get('cmd','')]\""
     )
-    cmd = ["ssh", _REMOTE, yaml_script]
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        result = subprocess.run(yaml_script, shell=True, capture_output=True, text=True, timeout=15)
         if result.returncode == 0 and result.stdout.strip():
             paths = [p.strip() for p in result.stdout.splitlines() if p.strip()]
             if paths:
@@ -167,15 +161,10 @@ def _resolve_model_paths_from_llama_swap() -> list[str]:
     except (subprocess.TimeoutExpired, OSError):
         pass
 
-    # Fallback: find all .gguf files
     console.print("[dim]llama-swap config unavailable; falling back to find *.gguf[/dim]")
-    fallback_cmd = [
-        "ssh",
-        _REMOTE,
-        f'find {_MODELS_DIR} -maxdepth 2 -name "*.gguf"',
-    ]
+    fallback_cmd = f'find {_MODELS_DIR} -maxdepth 2 -name "*.gguf"'
     try:
-        result = subprocess.run(fallback_cmd, capture_output=True, text=True, timeout=20)
+        result = subprocess.run(fallback_cmd, shell=True, capture_output=True, text=True, timeout=20)
         if result.returncode == 0 and result.stdout.strip():
             return [p.strip() for p in result.stdout.splitlines() if p.strip()]
     except (subprocess.TimeoutExpired, OSError):
@@ -185,22 +174,22 @@ def _resolve_model_paths_from_llama_swap() -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# Step 2: Remote directory size helper
+# Step 2: Local directory size helper
 # ---------------------------------------------------------------------------
 
 
-def _remote_dir_size_bytes(path: str) -> Optional[int]:
-    """Return total size in bytes of a remote file or directory via SSH du.
+def _local_dir_size_bytes(path: str) -> Optional[int]:
+    """Return total size in bytes of a local file or directory via du.
 
     Args:
-        path: Absolute path on the remote host.
+        path: Absolute path.
 
     Returns:
         Size in bytes, or None on failure.
     """
-    cmd = ["ssh", _REMOTE, f"du -sb '{path}' 2>/dev/null | awk '{{print $1}}'"]
+    cmd = f"du -sb '{path}' 2>/dev/null | awk '{{print $1}}'"
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+        result = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=20)
         raw = result.stdout.strip()
         if raw.isdigit():
             return int(raw)
@@ -287,21 +276,21 @@ def _analyse_model(path: str, ctx_len: int, kv_dtype: KVDtype, total_vram: int) 
 
     # --- Format detection ---
     try:
-        fmt = detect_format(path, remote=_REMOTE)
+        fmt = detect_format(path)
     except Exception as exc:
         plan.error = f"format detection failed: {exc}"
         return plan
     plan.fmt = fmt
 
     # --- File size ---
-    size_bytes = _remote_dir_size_bytes(path)
+    size_bytes = _local_dir_size_bytes(path)
     plan.file_size_gib = (size_bytes / (1024**3)) if size_bytes else 0.0
     plan.swap_seconds = plan.file_size_gib / _NVME_SPEED_GBS
 
     # --- GGUF branch ---
     if fmt == ModelFormat.GGUF:
         try:
-            meta = parse_gguf_metadata(path, remote=_REMOTE)
+            meta = parse_gguf_metadata(path)
         except Exception as exc:
             plan.error = f"GGUF parse failed: {exc}"
             return plan

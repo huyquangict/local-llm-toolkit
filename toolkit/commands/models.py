@@ -1,9 +1,10 @@
-"""Models command: manage local model files on remote host (sub-app)."""
+"""Models command: manage local model files (sub-app)."""
 
 import json
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Annotated, Optional
 
 import httpx
@@ -15,34 +16,24 @@ from rich.text import Text
 
 console = Console()
 
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
-
-SSH_HOST = "local-llm-01"
 MODELS_DIR = "/home/huydq/models"
-LLAMA_SWAP_API = "http://100.114.246.68:8888"
+LLAMA_SWAP_API = "http://localhost:8888"
 
 app = typer.Typer(
     name="models",
-    help="Manage model files stored on local-llm-01:/home/huydq/models/.",
+    help="Manage model files stored on the local machine.",
     no_args_is_help=True,
     rich_markup_mode="rich",
 )
 
 
-# ---------------------------------------------------------------------------
-# Data structures
-# ---------------------------------------------------------------------------
-
-
 @dataclass
 class ModelEntry:
-    """A single model entry discovered on the remote host.
+    """A single model entry discovered locally.
 
     Attributes:
         name: Display name (basename of path).
-        path: Full remote path.
+        path: Full path.
         size_bytes: Size in bytes (0 for directories before du lookup).
         mtime_epoch: Modification time as Unix epoch float.
         fmt: Human-readable format string (GGUF, AWQ compressed-tensors, etc.).
@@ -59,27 +50,23 @@ class ModelEntry:
     active: bool = False
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
-def _run_ssh(cmd: str, timeout: float = 20.0) -> subprocess.CompletedProcess[str]:
-    """Execute a shell command on the remote host and return the result.
+def _run_local(cmd: str, timeout: float = 20.0) -> subprocess.CompletedProcess[str]:
+    """Execute a shell command locally and return the result.
 
     Args:
-        cmd: Shell command to run on the remote.
+        cmd: Shell command to run.
         timeout: Maximum seconds to wait.
 
     Returns:
         Completed process with stdout/stderr captured as text.
 
     Raises:
-        typer.Exit: On SSH binary not found or connection timeout.
+        typer.Exit: On timeout or OSError.
     """
     try:
         return subprocess.run(
-            ["ssh", SSH_HOST, cmd],
+            cmd,
+            shell=True,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -87,18 +74,18 @@ def _run_ssh(cmd: str, timeout: float = 20.0) -> subprocess.CompletedProcess[str
     except subprocess.TimeoutExpired:
         console.print(
             Panel(
-                f"[red]SSH connection to [bold]{SSH_HOST}[/bold] timed out after {timeout:.0f}s.[/red]\n"
-                "[dim]Verify: ssh local-llm-01[/dim]",
-                title="[bold red]Connection Timeout[/bold red]",
+                f"[red]Command timed out after {timeout:.0f}s.[/red]\n"
+                f"[dim]{cmd[:80]}...[/dim]",
+                title="[bold red]Timeout[/bold red]",
                 border_style="red",
             )
         )
         raise typer.Exit(code=1)
-    except FileNotFoundError:
+    except OSError as exc:
         console.print(
             Panel(
-                "[red]'ssh' binary not found in PATH.[/red]",
-                title="[bold red]SSH Not Found[/bold red]",
+                f"[red]Failed to execute command:[/red] {exc}",
+                title="[bold red]OS Error[/bold red]",
                 border_style="red",
             )
         )
@@ -106,14 +93,7 @@ def _run_ssh(cmd: str, timeout: float = 20.0) -> subprocess.CompletedProcess[str
 
 
 def _fmt_size(size_bytes: int) -> str:
-    """Format a byte count as a human-readable size string.
-
-    Args:
-        size_bytes: Size in bytes.
-
-    Returns:
-        String like ``60.8 G`` or ``512 M``.
-    """
+    """Format a byte count as a human-readable size string."""
     gib = size_bytes / (1024 ** 3)
     if gib >= 1.0:
         return f"{gib:.1f} G"
@@ -122,14 +102,7 @@ def _fmt_size(size_bytes: int) -> str:
 
 
 def _fmt_modified(epoch: float) -> str:
-    """Format a Unix epoch as a ``YYYY-MM-DD`` date string.
-
-    Args:
-        epoch: Unix timestamp.
-
-    Returns:
-        ISO date string.
-    """
+    """Format a Unix epoch as a ``YYYY-MM-DD`` date string."""
     if epoch <= 0:
         return "—"
     dt = datetime.fromtimestamp(epoch, tz=timezone.utc)
@@ -137,15 +110,7 @@ def _fmt_modified(epoch: float) -> str:
 
 
 def _heuristic_format(path: str, is_dir: bool) -> str:
-    """Determine model format from path heuristics without making SSH calls.
-
-    Args:
-        path: Remote path string.
-        is_dir: True when the path is a directory.
-
-    Returns:
-        Human-readable format label.
-    """
+    """Determine model format from path heuristics."""
     name_upper = path.upper()
     if path.endswith(".gguf"):
         return "GGUF"
@@ -160,17 +125,11 @@ def _heuristic_format(path: str, is_dir: bool) -> str:
 
 
 def _get_active_model() -> Optional[str]:
-    """Query llama-swap for the currently loaded model path.
-
-    Returns:
-        The model path string if a model is loaded, or None on any error.
-    """
+    """Query llama-swap for the currently loaded model path."""
     try:
         resp = httpx.get(f"{LLAMA_SWAP_API}/api/ps", timeout=2.0)
         resp.raise_for_status()
         data = resp.json()
-        # llama-swap /api/ps response mirrors the Ollama API:
-        # {"models": [{"name": "...", "model": "/path/to/model", ...}]}
         models_list = data.get("models") or []
         if models_list:
             first = models_list[0]
@@ -181,15 +140,8 @@ def _get_active_model() -> Optional[str]:
 
 
 def _get_dir_size(path: str) -> int:
-    """Retrieve the total disk usage of a remote directory in bytes.
-
-    Args:
-        path: Absolute remote directory path.
-
-    Returns:
-        Size in bytes, or 0 if the command fails.
-    """
-    result = _run_ssh(f"du -sb {path} 2>/dev/null | cut -f1", timeout=30.0)
+    """Retrieve total disk usage of a local directory in bytes."""
+    result = _run_local(f"du -sb {path} 2>/dev/null | cut -f1", timeout=30.0)
     if result.returncode != 0 or not result.stdout.strip():
         return 0
     try:
@@ -198,28 +150,19 @@ def _get_dir_size(path: str) -> int:
         return 0
 
 
-def _fetch_models(remote: str) -> list[ModelEntry]:
-    """SSH to the remote and enumerate GGUF files and model directories.
-
-    Args:
-        remote: SSH host alias (currently unused — always uses SSH_HOST constant,
-            kept for API consistency).
-
-    Returns:
-        List of :class:`ModelEntry` instances discovered under ``MODELS_DIR``.
-    """
-    # Single SSH call: list GGUF files and top-level directories
+def _fetch_models() -> list[ModelEntry]:
+    """Enumerate GGUF files and model directories locally."""
     find_cmd = (
         f"find {MODELS_DIR} -maxdepth 2 -name '*.gguf' -printf '%p\\t%s\\t%T@\\n' 2>/dev/null; "
         f"find {MODELS_DIR} -maxdepth 1 -mindepth 1 -type d -printf '%p\\t0\\t%T@\\n' 2>/dev/null"
     )
-    result = _run_ssh(find_cmd, timeout=30.0)
+    result = _run_local(find_cmd, timeout=30.0)
     if result.returncode not in (0, 1):
         console.print(
             Panel(
-                f"[red]Failed to list models on {SSH_HOST}.[/red]\n"
+                f"[red]Failed to list models.[/red]\n"
                 f"[dim]{result.stderr.strip()}[/dim]",
-                title="[bold red]SSH Error[/bold red]",
+                title="[bold red]Error[/bold red]",
                 border_style="red",
             )
         )
@@ -235,17 +178,16 @@ def _fetch_models(remote: str) -> list[ModelEntry]:
         parts = raw_line.split("\t")
         if len(parts) < 3:
             continue
-        path, size_str, mtime_str = parts[0], parts[1], parts[2]
+        path_str, size_str, mtime_str = parts[0], parts[1], parts[2]
 
-        # Skip hidden paths
-        if "/." in path:
+        if "/." in path_str:
             continue
 
-        if path in seen_paths:
+        if path_str in seen_paths:
             continue
-        seen_paths.add(path)
+        seen_paths.add(path_str)
 
-        is_dir = not path.endswith(".gguf")
+        is_dir = not path_str.endswith(".gguf")
 
         try:
             size_bytes = int(size_str)
@@ -257,13 +199,13 @@ def _fetch_models(remote: str) -> list[ModelEntry]:
         except ValueError:
             mtime = 0.0
 
-        fmt = _heuristic_format(path, is_dir)
-        name = path.split("/")[-1]
+        fmt = _heuristic_format(path_str, is_dir)
+        name = path_str.split("/")[-1]
 
         entries.append(
             ModelEntry(
                 name=name,
-                path=path,
+                path=path_str,
                 size_bytes=size_bytes,
                 mtime_epoch=mtime,
                 fmt=fmt,
@@ -271,7 +213,6 @@ def _fetch_models(remote: str) -> list[ModelEntry]:
             )
         )
 
-    # Resolve directory sizes that came back as 0 from find -printf
     for entry in entries:
         if entry.is_dir and entry.size_bytes == 0:
             entry.size_bytes = _get_dir_size(entry.path)
@@ -280,12 +221,8 @@ def _fetch_models(remote: str) -> list[ModelEntry]:
 
 
 def _get_free_space() -> int:
-    """Return free bytes at the models directory on the remote host.
-
-    Returns:
-        Free space in bytes, or 0 on failure.
-    """
-    result = _run_ssh(
+    """Return free bytes at the models directory."""
+    result = _run_local(
         f"df -B1 {MODELS_DIR} 2>/dev/null | tail -1 | awk '{{print $4}}'",
         timeout=10.0,
     )
@@ -295,11 +232,6 @@ def _get_free_space() -> int:
         return int(result.stdout.strip())
     except ValueError:
         return 0
-
-
-# ---------------------------------------------------------------------------
-# Subcommands
-# ---------------------------------------------------------------------------
 
 
 @app.command("list")
@@ -316,12 +248,8 @@ def models_list(
         str,
         typer.Option("--sort-by", help="Sort column: 'name', 'size', 'modified'."),
     ] = "name",
-    remote: Annotated[
-        Optional[str],
-        typer.Option("--remote", help="SSH host to list models from (default: local-llm-01)."),
-    ] = None,
 ) -> None:
-    """List all model files on the remote model storage."""
+    """List all model files in the local model storage."""
     valid_formats = {"table", "json", "plain"}
     if format not in valid_formats:
         console.print(f"[red]Invalid --format '{format}'. Must be one of: {', '.join(sorted(valid_formats))}[/red]")
@@ -332,24 +260,20 @@ def models_list(
         console.print(f"[red]Invalid --sort-by '{sort_by}'. Must be one of: {', '.join(sorted(valid_sorts))}[/red]")
         raise typer.Exit(code=1)
 
-    host = remote or SSH_HOST
-    console.print(f"[dim]Fetching model list from {host}...[/dim]")
+    console.print("[dim]Fetching model list...[/dim]")
 
-    entries = _fetch_models(host)
+    entries = _fetch_models()
     active_path = _get_active_model()
 
-    # Mark active model
     if active_path:
         for entry in entries:
             if active_path in entry.path or entry.path in active_path or entry.name in active_path:
                 entry.active = True
 
-    # Apply pattern filter
     if pattern:
         pat_lower = pattern.lower()
         entries = [e for e in entries if pat_lower in e.name.lower()]
 
-    # Sort
     if sort_by == "size":
         entries.sort(key=lambda e: e.size_bytes, reverse=True)
     elif sort_by == "modified":
@@ -357,7 +281,6 @@ def models_list(
     else:
         entries.sort(key=lambda e: e.name.lower())
 
-    # JSON output
     if format == "json":
         output = [
             {
@@ -373,13 +296,11 @@ def models_list(
         console.print_json(json.dumps(output, indent=2))
         return
 
-    # Plain output
     if format == "plain":
         for e in entries:
             console.print(e.path)
         return
 
-    # Table output
     table = Table(
         box=box.HEAVY_HEAD,
         show_header=True,
@@ -433,18 +354,13 @@ def models_rm(
         bool,
         typer.Option("--yes", "-y", help="Skip confirmation prompt."),
     ] = False,
-    remote: Annotated[
-        Optional[str],
-        typer.Option("--remote", help="SSH host (default: local-llm-01)."),
-    ] = None,
 ) -> None:
-    """Remove a model file or directory from the remote model storage."""
-    # Step 1: Find the model on the remote
+    """Remove a model file or directory from local storage."""
     find_cmd = (
         f"find {MODELS_DIR} -maxdepth 2 "
         f"\\( -name '{model_name}' -o -name '{model_name}*' \\) 2>/dev/null | head -3"
     )
-    result = _run_ssh(find_cmd, timeout=15.0)
+    result = _run_local(find_cmd, timeout=15.0)
 
     matches = [line.strip() for line in result.stdout.splitlines() if line.strip()]
     if not matches:
@@ -458,22 +374,16 @@ def models_rm(
         )
         raise typer.Exit(code=1)
 
-    # Use the first match
     target_path = matches[0]
 
-    # Step 2: Get size for display
-    size_result = _run_ssh(f"du -sh {target_path} 2>/dev/null | cut -f1", timeout=15.0)
+    size_result = _run_local(f"du -sh {target_path} 2>/dev/null | cut -f1", timeout=15.0)
     size_display = size_result.stdout.strip() or "unknown"
 
-    # Step 3: Check if active
     active_path = _get_active_model()
     if active_path and (active_path in target_path or target_path in active_path or model_name in active_path):
-        console.print(
-            f"[red]Cannot remove: model is currently loaded in llama-swap[/red]"
-        )
+        console.print("[red]Cannot remove: model is currently loaded in llama-swap[/red]")
         raise typer.Exit(code=1)
 
-    # Step 4: Confirmation
     if not yes:
         console.print(f"\n[bold]Path:[/bold]  {target_path}")
         console.print(f"[bold]Size:[/bold]  {size_display}\n")
@@ -482,14 +392,13 @@ def models_rm(
             console.print("[dim]Aborted.[/dim]")
             raise typer.Exit(code=0)
 
-    # Step 5: Delete
-    is_dir_result = _run_ssh(f"test -d {target_path} && echo dir || echo file", timeout=5.0)
+    is_dir_result = _run_local(f"test -d {target_path} && echo dir || echo file", timeout=5.0)
     if is_dir_result.stdout.strip() == "dir":
         del_cmd = f"rm -rf {target_path}"
     else:
         del_cmd = f"rm {target_path}"
 
-    del_result = _run_ssh(del_cmd, timeout=60.0)
+    del_result = _run_local(del_cmd, timeout=60.0)
     if del_result.returncode != 0:
         console.print(
             Panel(
@@ -501,8 +410,7 @@ def models_rm(
         )
         raise typer.Exit(code=1)
 
-    # Step 6: Verify gone
-    verify_result = _run_ssh(f"test -e {target_path}", timeout=5.0)
+    verify_result = _run_local(f"test -e {target_path}", timeout=5.0)
     if verify_result.returncode == 0:
         console.print(
             Panel(
@@ -526,19 +434,14 @@ def models_verify(
         bool,
         typer.Option("--checksum", help="Compute SHA256 checksums (slow for large files)."),
     ] = False,
-    remote: Annotated[
-        Optional[str],
-        typer.Option("--remote", help="SSH host (default: local-llm-01)."),
-    ] = None,
 ) -> None:
-    """Verify integrity of model files on the remote host."""
-    # Gather models to verify
+    """Verify integrity of model files locally."""
     if model_name:
         find_cmd = (
             f"find {MODELS_DIR} -maxdepth 2 "
             f"\\( -name '{model_name}' -o -name '{model_name}*' \\) 2>/dev/null | head -5"
         )
-        result = _run_ssh(find_cmd, timeout=15.0)
+        result = _run_local(find_cmd, timeout=15.0)
         paths = [line.strip() for line in result.stdout.splitlines() if line.strip()]
         if not paths:
             console.print(
@@ -550,12 +453,11 @@ def models_verify(
             )
             raise typer.Exit(code=1)
     else:
-        # All models
         find_cmd = (
             f"find {MODELS_DIR} -maxdepth 2 -name '*.gguf' 2>/dev/null; "
             f"find {MODELS_DIR} -maxdepth 1 -mindepth 1 -type d 2>/dev/null"
         )
-        result = _run_ssh(find_cmd, timeout=30.0)
+        result = _run_local(find_cmd, timeout=30.0)
         paths = [line.strip() for line in result.stdout.splitlines() if line.strip() and "/." not in line]
 
     if checksum:
@@ -583,16 +485,14 @@ def models_verify(
         checks_done: list[str] = []
         ok = True
 
-        # Get size
-        size_result = _run_ssh(f"du -sb {path} 2>/dev/null | cut -f1", timeout=10.0)
+        size_result = _run_local(f"du -sb {path} 2>/dev/null | cut -f1", timeout=10.0)
         try:
             size_bytes = int(size_result.stdout.strip())
             size_str = _fmt_size(size_bytes)
         except (ValueError, AttributeError):
             size_str = "—"
 
-        # Existence check
-        exist_result = _run_ssh(f"test -e {path} && echo exists", timeout=5.0)
+        exist_result = _run_local(f"test -e {path} && echo exists", timeout=5.0)
         if "exists" not in exist_result.stdout:
             checks_done.append("missing")
             ok = False
@@ -600,13 +500,12 @@ def models_verify(
             checks_done.append("exists")
 
             if is_gguf:
-                # GGUF magic bytes check
                 magic_cmd = (
                     f"python3 -c \"f=open('{path}','rb'); "
                     f"magic=f.read(4); "
                     f"print('ok' if magic==b'GGUF' else 'bad magic: '+repr(magic))\""
                 )
-                magic_result = _run_ssh(magic_cmd, timeout=10.0)
+                magic_result = _run_local(magic_cmd, timeout=10.0)
                 magic_output = magic_result.stdout.strip()
                 if magic_output == "ok":
                     checks_done.append("magic ok")
@@ -614,9 +513,8 @@ def models_verify(
                     checks_done.append(f"magic FAIL ({magic_output})")
                     ok = False
 
-                # Optional SHA256
                 if checksum:
-                    sha_result = _run_ssh(f"sha256sum {path} 2>/dev/null | cut -d' ' -f1", timeout=600.0)
+                    sha_result = _run_local(f"sha256sum {path} 2>/dev/null | cut -d' ' -f1", timeout=600.0)
                     sha = sha_result.stdout.strip()
                     if sha and len(sha) == 64:
                         checks_done.append(f"sha256: {sha[:12]}…")
@@ -624,8 +522,7 @@ def models_verify(
                         checks_done.append("sha256 FAIL")
                         ok = False
             else:
-                # Directory: check for safetensors or config.json
-                dir_check = _run_ssh(
+                dir_check = _run_local(
                     f"ls {path}/*.safetensors 2>/dev/null | wc -l; "
                     f"test -f {path}/config.json && echo has_config || echo no_config",
                     timeout=10.0,
@@ -755,7 +652,6 @@ def models_search(
             mod_str = "—"
 
         raw_tags = getattr(model, "tags", []) or []
-        # Filter noise, truncate to keep the row readable
         tags_filtered = [t for t in raw_tags if not t.startswith("arxiv:") and len(t) < 40]
         tags_str = ", ".join(tags_filtered[:6])
         if len(tags_filtered) > 6:
