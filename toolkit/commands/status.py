@@ -128,9 +128,11 @@ async def _check_engine(client: httpx.AsyncClient, engine: dict[str, Any]) -> En
 
 
 async def _fetch_active_model(client: httpx.AsyncClient) -> ActiveModel:
-    """Fetch the currently active model from llama-swap.
+    """Fetch the currently active model from the inference backend.
 
-    Tries ``GET /api/ps`` first, then falls back to ``GET /v1/models``.
+    Tries the backend llama-server (port 8080) first since llama-swap's
+    /v1/models returns all configured models (local + remote) rather than
+    the currently loaded one.
 
     Args:
         client: Shared async HTTP client.
@@ -138,10 +140,24 @@ async def _fetch_active_model(client: httpx.AsyncClient) -> ActiveModel:
     Returns:
         :class:`ActiveModel` (empty strings/zeros if no model is loaded).
     """
-    base = "http://localhost:8888"
-    # Primary: /api/ps
+    # Try backend llama-server at port 8080 (actual loaded model)
+    for backend_port in [8080, 8081]:
+        try:
+            resp = await client.get(f"http://localhost:{backend_port}/v1/models")
+            if resp.status_code == 200:
+                data = resp.json()
+                models_list = data.get("data", []) if isinstance(data, dict) else data.get("models", [])
+                if models_list:
+                    first = models_list[0]
+                    model_id = first.get("id") or first.get("name") or first.get("model") or ""
+                    if model_id:
+                        return ActiveModel(model_id=str(model_id))
+        except (httpx.ConnectError, httpx.TimeoutException, httpx.HTTPError, ValueError, KeyError):
+            pass
+
+    # Fallback: try llama-swap /api/ps (may not exist on all versions)
     try:
-        resp = await client.get(f"{base}/api/ps")
+        resp = await client.get("http://localhost:8888/api/ps")
         if resp.status_code == 200:
             data = resp.json()
             if isinstance(data, dict):
@@ -154,18 +170,6 @@ async def _fetch_active_model(client: httpx.AsyncClient) -> ActiveModel:
                         ram_bytes=ram_bytes,
                         uptime_seconds=uptime,
                     )
-    except (httpx.ConnectError, httpx.TimeoutException, httpx.HTTPError, ValueError, KeyError):
-        pass
-
-    # Fallback: /v1/models
-    try:
-        resp = await client.get(f"{base}/v1/models")
-        if resp.status_code == 200:
-            data = resp.json()
-            models_list = data.get("data", []) if isinstance(data, dict) else []
-            if models_list:
-                first = models_list[0]
-                return ActiveModel(model_id=str(first.get("id", "")))
     except (httpx.ConnectError, httpx.TimeoutException, httpx.HTTPError, ValueError, KeyError):
         pass
 
