@@ -73,7 +73,7 @@ _NVIDIA_SMI_FIELDS = (
     "power.draw,power.limit,"
     "fan.speed,"
     "clocks.gr,clocks.mem,"
-    "driver_version,cuda_version"
+    "driver_version"
 )
 
 _NVIDIA_SMI_CMD = (
@@ -141,9 +141,9 @@ def _parse_line(line: str) -> GPUStats:
         ValueError: If the line does not contain the expected number of fields.
     """
     parts = line.split(",")
-    if len(parts) < 16:
+    if len(parts) < 15:
         raise ValueError(
-            f"Expected at least 16 CSV fields from nvidia-smi, got {len(parts)}: {line!r}"
+            f"Expected at least 15 CSV fields from nvidia-smi, got {len(parts)}: {line!r}"
         )
     return GPUStats(
         index=_parse_int(parts[0]),
@@ -161,7 +161,6 @@ def _parse_line(line: str) -> GPUStats:
         clocks_graphics_mhz=_parse_int(parts[12]),
         clocks_memory_mhz=_parse_int(parts[13]),
         driver_version=_parse_optional_str(parts[14]),
-        cuda_version=_parse_optional_str(parts[15]),
     )
 
 
