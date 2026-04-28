@@ -14,6 +14,7 @@ from rich.console import Console
 from rich.table import Table
 
 from toolkit.model.detector import ModelFormat, detect_format
+from toolkit.util.config import get_llama_swap_api, get_llama_swap_config_path
 from toolkit.util.llamaswap import LlamaSwapConfig, LlamaSwapModelConfig
 
 console = Console()
@@ -22,8 +23,6 @@ console = Console()
 # Constants
 # ---------------------------------------------------------------------------
 
-_DEFAULT_CONFIG_PATH = "/opt/llama-swap/config.yaml"
-_DEFAULT_API_URL = "http://localhost:8888"
 _DEFAULT_PROXY = "http://localhost:8080"
 _DEFAULT_ENV = ["CUDA_VISIBLE_DEVICES=0,1"]
 
@@ -149,8 +148,8 @@ def config_list(
 ) -> None:
     """List all models defined in the llama-swap config."""
     cfg = LlamaSwapConfig(
-        config_path=_DEFAULT_CONFIG_PATH,
-        api_base_url=_DEFAULT_API_URL,
+        config_path=get_llama_swap_config_path(),
+        api_base_url=get_llama_swap_api(),
     )
     try:
         cfg.load()
@@ -237,8 +236,8 @@ def config_add(
 ) -> None:
     """Add a model entry to the llama-swap config."""
     cfg = LlamaSwapConfig(
-        config_path=_DEFAULT_CONFIG_PATH,
-        api_base_url=_DEFAULT_API_URL,
+        config_path=get_llama_swap_config_path(),
+        api_base_url=get_llama_swap_api(),
     )
     try:
         cfg.load()
@@ -329,8 +328,8 @@ def config_remove(
 ) -> None:
     """Remove a model entry from the llama-swap config."""
     cfg = LlamaSwapConfig(
-        config_path=_DEFAULT_CONFIG_PATH,
-        api_base_url=_DEFAULT_API_URL,
+        config_path=get_llama_swap_config_path(),
+        api_base_url=get_llama_swap_api(),
     )
     try:
         cfg.load()
@@ -395,11 +394,10 @@ def config_validate(
     ] = False,
 ) -> None:
     """Validate the llama-swap YAML configuration for schema correctness."""
-    resolved_path = config_path or _DEFAULT_CONFIG_PATH
+    resolved_path = config_path or get_llama_swap_config_path()
     cfg = LlamaSwapConfig(
-        remote=_REMOTE,
         config_path=resolved_path,
-        api_base_url=_DEFAULT_API_URL,
+        api_base_url=get_llama_swap_api(),
     )
     try:
         cfg.load()
@@ -435,8 +433,8 @@ def config_reload(
 ) -> None:
     """Send a reload signal to the running llama-swap process."""
     cfg = LlamaSwapConfig(
-        config_path=_DEFAULT_CONFIG_PATH,
-        api_base_url=_DEFAULT_API_URL,
+        config_path=get_llama_swap_config_path(),
+        api_base_url=get_llama_swap_api(),
     )
 
     console.print("[dim]Sending reload signal to llama-swap...[/dim]")
@@ -445,7 +443,7 @@ def config_reload(
 
     if not success:
         console.print(
-            f"[red]Reload request to {_DEFAULT_API_URL}/reload failed.[/red]\n"
+            f"[red]Reload request to {get_llama_swap_api()}/reload failed.[/red]\n"
             "[dim]Check that llama-swap is running and reachable.[/dim]"
         )
         raise typer.Exit(code=1)
@@ -455,7 +453,7 @@ def config_reload(
         return
 
     # Poll /health until 200 or timeout
-    health_url = f"{_DEFAULT_API_URL}/health"
+    health_url = f"{get_llama_swap_api()}/health"
     deadline = time.monotonic() + timeout
     console.print(f"[dim]Waiting for llama-swap to become healthy ({timeout}s timeout)...[/dim]")
 

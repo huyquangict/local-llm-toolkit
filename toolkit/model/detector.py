@@ -84,47 +84,6 @@ def _detect_format_local(path: Path) -> ModelFormat:
     return ModelFormat.UNKNOWN
 
 
-_REMOTE_DETECT_SCRIPT = r"""
-import json, pathlib, sys
-
-path = pathlib.Path(sys.argv[1])
-
-if str(path).endswith('.gguf'):
-    print('gguf'); sys.exit(0)
-
-if not path.is_dir():
-    print('unknown'); sys.exit(0)
-
-qc_file = path / 'quantize_config.json'
-if qc_file.is_file():
-    try:
-        data = json.loads(qc_file.read_text())
-        qt = str(data.get('quant_type', '')).lower()
-        if 'awq' in qt:
-            print('awq_compressed_tensors'); sys.exit(0)
-    except Exception:
-        pass
-
-cfg_file = path / 'config.json'
-if cfg_file.is_file():
-    try:
-        data = json.loads(cfg_file.read_text())
-        qc = data.get('quantization_config') or {}
-        qt = str(qc.get('quant_type', '')).lower()
-        if 'awq' in qt:
-            print('awq_compressed_tensors'); sys.exit(0)
-        if 'fp8' in qt:
-            print('fp8'); sys.exit(0)
-    except Exception:
-        pass
-
-if any(path.glob('*.safetensors')):
-    print('bf16_safetensors'); sys.exit(0)
-
-print('unknown')
-"""
-
-
 def detect_format(path: str | Path) -> ModelFormat:
     """Detect the model format from a file or directory path.
 

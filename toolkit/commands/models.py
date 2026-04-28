@@ -14,10 +14,12 @@ from rich.panel import Panel
 from rich.table import Table, box
 from rich.text import Text
 
+from toolkit.util.config import get_llama_swap_api, get_models_dir
+
 console = Console()
 
-MODELS_DIR = "/home/huydq/models"
-LLAMA_SWAP_API = "http://localhost:8888"
+MODELS_DIR = get_models_dir()
+LLAMA_SWAP_API = get_llama_swap_api()
 
 app = typer.Typer(
     name="models",
@@ -109,18 +111,54 @@ def _fmt_modified(epoch: float) -> str:
     return dt.strftime("%Y-%m-%d")
 
 
+def _inspect_dir_format(path: str) -> str:
+    """Inspect directory contents to determine model format."""
+    result = _run_local(
+        f"ls {path} 2>/dev/null",
+        timeout=10.0,
+    )
+    if result.returncode != 0:
+        return "unknown"
+
+    files = result.stdout.strip().splitlines()
+    if not files:
+        return "empty"
+
+    has_safetensors = any(f.endswith(".safetensors") for f in files)
+    has_bin = any(f.endswith(".bin") for f in files)
+    has_gguf = any(f.endswith(".gguf") for f in files)
+    has_config = "config.json" in files
+
+    if has_safetensors and has_config:
+        return "safetensors"
+    if has_bin and has_config:
+        return "pytorch"
+    if has_gguf:
+        return "GGUF"
+    if has_config:
+        return "unknown (config only)"
+    if not has_safetensors and not has_bin and not has_gguf:
+        return "empty"
+    return "unknown"
+
+
 def _heuristic_format(path: str, is_dir: bool) -> str:
-    """Determine model format from path heuristics."""
+    """Determine model format from path heuristics or directory inspection."""
     name_upper = path.upper()
     if path.endswith(".gguf"):
         return "GGUF"
     if is_dir:
         if "AWQ" in name_upper:
-            return "AWQ compressed-tensors"
+            return "AWQ"
         if "FP8" in name_upper:
             return "FP8"
         if "BF16" in name_upper:
-            return "BF16 safetensors"
+            return "BF16"
+        if "GPTQ" in name_upper:
+            return "GPTQ"
+        if "EXL2" in name_upper:
+            return "EXL2"
+        return _inspect_dir_format(path)
     return "UNKNOWN"
 
 

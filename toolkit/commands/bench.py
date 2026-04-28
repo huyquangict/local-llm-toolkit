@@ -22,10 +22,11 @@ from toolkit.engines.sglang import SGLangEngine
 from toolkit.engines.turboquant import TurboquantEngine
 from toolkit.engines.vllm import VLLMEngine, VLLMVariant
 from toolkit.model.detector import ModelFormat, detect_format
+from toolkit.util.config import get_models_dir
 
 console = Console()
 
-_MODELS_DIR = "/home/huydq/models"
+_MODELS_DIR = get_models_dir()
 
 
 # ---------------------------------------------------------------------------

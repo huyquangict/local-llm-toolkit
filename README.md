@@ -201,12 +201,35 @@ Always shows a quant options table (BPW · estimated size · quality) before run
 
 ## Environment
 
-Set `GITHUB_TOKEN` to increase GitHub API rate limits for `toolkit versions`:
+### Configuration
+
+All paths and endpoints are configurable via environment variables:
+
+| Variable | Default | Description |
+|---|---|---|
+| `TOOLKIT_MODELS_DIR` | `~/models` | Local model storage directory |
+| `TOOLKIT_LLAMA_SWAP_API` | `http://localhost:8888` | llama-swap HTTP API base URL |
+| `TOOLKIT_LLAMA_SWAP_CONFIG` | `/opt/llama-swap/config.yaml` | Path to llama-swap YAML config |
+| `TOOLKIT_DOWNLOADS_DIR` | `~/models/downloads` | Download destination for new models |
+| `TOOLKIT_BENCH_RESULTS_DIR` | `~/.toolkit/benchmarks` | Directory for benchmark result files |
+| `GITHUB_TOKEN` | — | Increases GitHub API rate limits for `toolkit versions` |
 
 ```bash
+export TOOLKIT_MODELS_DIR=/data/models
+export TOOLKIT_LLAMA_SWAP_API=http://localhost:8888
 export GITHUB_TOKEN=ghp_...
 toolkit versions
 ```
+
+### Config File
+
+Toolkit also searches for a `toolkit.toml` config file (YAML/TOML) in:
+
+1. `~/.toolkit.toml`
+2. `./toolkit.toml`
+3. `./.toolkit.toml`
+
+Environment variables take precedence over config file values.
 
 ---
 

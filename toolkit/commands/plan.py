@@ -18,6 +18,7 @@ from rich.text import Text
 from toolkit.model.detector import ModelFormat, detect_format
 from toolkit.model.gguf_meta import GGUFMetadata, parse_gguf_metadata
 from toolkit.model.vram import KVDtype, VRAMEstimate, estimate_vram
+from toolkit.util.config import get_models_dir
 
 console = Console()
 
@@ -25,7 +26,7 @@ console = Console()
 # Constants
 # ---------------------------------------------------------------------------
 
-_MODELS_DIR = "/home/huydq/models"
+_MODELS_DIR = get_models_dir()
 _NVME_SPEED_GBS: float = 2.0  # ~2 GB/s NVMe sequential read
 
 # Thresholds for colour-coding (fraction of total VRAM)

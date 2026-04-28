@@ -12,9 +12,10 @@ from rich.live import Live
 from rich.panel import Panel
 from rich.text import Text
 
+from toolkit.util.config import get_downloads_dir
+
 console = Console()
 
-DEFAULT_MODELS_DIR = "/home/huydq/models/"
 HF_CLI_VENV = "~/.hf-cli/venv/bin/huggingface-cli"
 DISK_WARN_GB = 20
 DISK_ABORT_GB = 5
@@ -131,7 +132,7 @@ def download(
     Downloads models to the local filesystem using huggingface-cli,
     streaming stdout/stderr back to the terminal in real time.
     """
-    dest_dir = dest or DEFAULT_MODELS_DIR
+    dest_dir = dest or get_downloads_dir()
     repo_name = repo_id.split("/")[-1]
     local_dir = f"{dest_dir.rstrip('/')}/{repo_name}"
 
