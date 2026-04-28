@@ -45,17 +45,17 @@ local-llm-toolkit/
     │   ├── versions.py             ✅ implemented
     │   ├── info.py                 ✅ implemented
     │   ├── status.py               ✅ implemented
-    │   ├── bench.py                🔲 stub
-    │   ├── config.py               🔲 stub
-    │   ├── models.py               🔲 stub
-    │   ├── plan.py                 🔲 stub
-    │   └── quantize.py             🔲 stub
+    │   ├── bench.py                ✅ implemented
+    │   ├── config.py               ✅ implemented
+    │   ├── models.py               ✅ implemented
+    │   ├── plan.py                 ✅ implemented
+    │   └── quantize.py             ✅ implemented
     ├── engines/
     │   ├── base.py                 ✅ abstract Engine class
-    │   ├── llamacpp.py             🔲 stub
-    │   ├── turboquant.py           🔲 stub
-    │   ├── vllm.py                 🔲 stub
-    │   └── sglang.py               🔲 stub
+    │   ├── llamacpp.py             ✅ implemented
+    │   ├── turboquant.py           ✅ implemented
+    │   ├── vllm.py                 ✅ implemented
+    │   └── sglang.py               ✅ implemented
     ├── model/
     │   ├── detector.py             ✅ implemented
     │   ├── gguf_meta.py            ✅ implemented
@@ -126,29 +126,24 @@ local-llm-toolkit/
 
 ---
 
-### 🔲 Phase 2 — Pending (5 / 9 commands)
+### ✅ Phase 2 — Complete (5 / 5 commands)
 
-#### `toolkit bench` — Benchmark engine *(complex)*
-- Auto-detect model format → suggest compatible engines
-- Start target engine, wait for health, run benchmark, tear down
-- Metrics: TTFT, decode tok/s, prefill tok/s, p50/p95/p99 latency
-- Context sweep: 4k, 8k, 32k, 128k
-- Concurrency sweep: 1, 4, 8 parallel requests
-- Export: JSON + Markdown table
-- Cross-engine comparison mode (`--compare results/a.json results/b.json`)
-- Flags: `--engines`, `--prompt-tokens`, `--output-tokens`, `--runs`, `--warmup`, `--json`
-- Dependencies: engine implementations in `engines/` layer
+#### `toolkit bench` — Benchmark engine
+- Auto-detects model format → selects compatible engines (turboquant first for GGUF, vLLM nightly for AWQ, vLLM+SGLang for FP8/BF16)
+- Full engine lifecycle: SSH `nohup` start → health-check poll → benchmark → SSH kill
+- Metrics: TTFT, decode tok/s (p50/p95), per-ctx-len sweep
+- Streaming chat completions via `httpx` with first-token timestamp capture
+- `--compare a.json,b.json`: diff table with green/red delta percentages
+- `--output file.json`: save results; `--json`: stdout JSON
+- Flags: `--engines`, `--ctx`, `--prompt-tokens`, `--output-tokens`, `--runs`, `--warmup`
 
 #### `toolkit config` — llama-swap config manager
 Subcommands: `list` · `add` · `remove` · `validate` · `reload`
-- Read/write `/opt/llama-swap/config.yaml` on remote host via SSH
-- Implement `util/llamaswap.py`: `LlamaSwapConfig.load()`, `.save()`, `.add_model()`, `.remove_model()`, `.validate()`, `.reload()`
-- `add`: auto-generate optimal flags from model format + VRAM budget
-  - GGUF MoE → turboquant server + `--cache-type-v turbo3`
-  - GGUF dense → ngram-server or llama-server
-  - Context auto-sized to max that fits in 48 GiB
-- `validate`: parse YAML + check binary paths exist + schema check
-- `reload`: `POST http://local-llm-01:8888/reload`
+- SSH read/write of `/opt/llama-swap/config.yaml` via `cat` / `sudo tee`
+- `util/llamaswap.py`: full Pydantic schema with `extra="allow"` preserving unknown keys
+- `add`: auto-detects format + mmproj, generates macro-based cmd, sets ctx (262k MoE / 131k dense)
+- `validate`: schema check + optional SSH file-existence check (--strict)
+- `reload`: `POST /reload` + health-poll confirmation
 
 #### `toolkit models` — Local model management
 Subcommands: `list` · `rm` · `verify` · `search`
@@ -158,31 +153,32 @@ Subcommands: `list` · `rm` · `verify` · `search`
 - `search`: query HuggingFace API with filters (GGUF, quant, model size range, task)
 
 #### `toolkit plan` — VRAM budget planner
-- Given model(s) + context length → calculate total VRAM requirement
-- Show per-component breakdown: weights / KV cache / overhead
-- Multi-GPU split: can model fit on one 3090 (24 GiB) or needs both (48 GiB)?
-- Swap cost: estimate load time from NVMe (file size / ~2 GB/s sequential)
-- Context ceiling: what is the maximum ctx that fits for each model?
-- Flags: `--models`, `--total-vram` (default 48 GiB), `--gpus` (default 2), `--ctx-len`, `--kv-dtype`, `--concurrent`, `--json`
+- Resolves models from `--models` arg or by parsing llama-swap config via SSH
+- Full VRAM breakdown: weights + KV cache + overhead per model at multiple ctx lengths
+- Binary-search context ceiling for each model within 48 GiB budget
+- Strategy labels: single-GPU / tensor-parallel-2 / requires-quantization
+- Swap time estimates at ~2 GB/s NVMe; concurrent loading feasibility check
+- Flags: `--models`, `--total-vram`, `--gpus`, `--ctx-len`, `--kv-dtype`, `--concurrent`, `--json`
 
 #### `toolkit quantize` — Quantization wrapper
-- Wrapper around `llama-quantize` from llama.cpp or turboquant build (on remote)
-- Show quant options table with estimated VRAM / quality tradeoff before running
-- Streams remote output in real time (same pattern as `download`)
-- Post-quant: optional quick perplexity spot-check
-- Flags: `--type` (default `Q4_K_M`), `--output`, `--engine` (llamacpp/turboquant), `--imatrix`, `--threads`, `--dry-run`
+- Wraps `llama-quantize` on remote (llama.cpp or turboquant binary)
+- Always shows quant options table with BPW / estimated size / quality before running
+- IQ* types without `--imatrix` trigger a confirmation prompt
+- Streams `llama-quantize` output in real time via `rich.live.Live` (same pattern as `download`)
+- Auto-names output `{stem}-{QUANT_TYPE}.gguf`; strips existing quant suffix from stem
+- Flags: `--type`, `--output`, `--engine`, `--imatrix`, `--threads`, `--dry-run`
 
 ---
 
-## Supporting Layer — Pending
+## Supporting Layer — Complete
 
-| Module | Status | Needed by |
+| Module | Status | Used by |
 |---|---|---|
-| `engines/llamacpp.py` | 🔲 stub | `bench`, `config add` |
-| `engines/turboquant.py` | 🔲 stub | `bench`, `config add` |
-| `engines/vllm.py` | 🔲 stub | `bench` |
-| `engines/sglang.py` | 🔲 stub | `bench` |
-| `util/llamaswap.py` | 🔲 stub | `config`, `models rm` (check active model) |
+| `engines/llamacpp.py` | ✅ implemented | `bench` |
+| `engines/turboquant.py` | ✅ implemented | `bench`, `config add` |
+| `engines/vllm.py` | ✅ implemented | `bench` |
+| `engines/sglang.py` | ✅ implemented | `bench` |
+| `util/llamaswap.py` | ✅ implemented | `config`, `models rm` |
 
 ---
 
@@ -203,6 +199,10 @@ Subcommands: `list` · `rm` · `verify` · `search`
 ## Git Log
 
 ```
+eb5ef25 feat(bench): implement benchmark command with engine lifecycle management
+a19be34 feat(models,quantize): implement model management and quantization commands
+45b7914 feat(config): implement llama-swap config manager with SSH read/write
+d1f4cc3 docs: add implementation plan with current progress
 b8c481c feat(info): implement model inspector with GGUF parsing and VRAM estimation
 aebb091 feat(status): implement live GPU and engine status dashboard
 0987308 feat(download): implement HuggingFace model download via SSH streaming
@@ -217,7 +217,7 @@ a62f0f6 chore: init repo with local-llm-01 hardware & engine specs
 
 ```
 Phase 1  ████████████████████  100%  (4/4 commands)
-Phase 2  ░░░░░░░░░░░░░░░░░░░░    0%  (0/5 commands)
-Engines  ░░░░░░░░░░░░░░░░░░░░    0%  (0/4 engine impls)
-Overall  ████████░░░░░░░░░░░░   44%  (8/18 modules)
+Phase 2  ████████████████████  100%  (5/5 commands)
+Engines  ████████████████████  100%  (4/4 engine impls)
+Overall  ████████████████████  100%  (18/18 modules)
 ```
